@@ -3,7 +3,7 @@
 HarmLock is an enterprise-style cybersecurity web application focused on YouTube cyberbullying detection, explainable incident review, digital evidence preservation, severity-based comment moderation workflows, and structured cybercrime report preparation.
 
 > **Current Implementation Status:**  
-> This repository currently contains the **complete interactive frontend prototype (`harmlock-web`)** running in transparent **Demo Mode** (with simulated AI predictions, mock Google OAuth 2.0 channel authorization, and sample datasets) alongside the team's architecture blueprint ([`HarmLock_Technology_Stack_and_Team_Responsibility_Division.pdf`](./HarmLock_Technology_Stack_and_Team_Responsibility_Division.pdf)).  
+> This repository currently contains the **complete interactive frontend prototype (`harmlock-web`)** running in transparent **Demo Mode** (with simulated AI predictions, mock Google OAuth 2.0 channel authorization, and sample datasets).  
 > Backend REST APIs (FastAPI), PostgreSQL persistence, live YouTube Data API v3 integration, and DistilBERT + Bi-LSTM/Bi-GRU + LIME/SHAP inference services are **not yet implemented** in this repository and are documented as planned modules in the architecture specification.
 
 ---
