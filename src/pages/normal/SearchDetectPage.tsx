@@ -1,0 +1,450 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  ExternalLink,
+  FileText,
+  MoreVertical,
+  Search,
+  Tag,
+  Tv,
+  User,
+} from 'lucide-react';
+import { SeverityBadge } from '../../components/ui/Badges';
+import {
+  DemoNoticeBanner,
+  EmptyState,
+  ErrorState,
+  LoadingSkeleton,
+  PageHeader,
+} from '../../components/ui/Primitives';
+import { VideoThumbnail } from '../../components/VideoThumbnail';
+import { useHarmLock } from '../../context/HarmLockContext';
+import type { MonitoringMode } from '../../types/harmlock';
+
+export const SearchDetectPage: React.FC = () => {
+  const { videos, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
+
+  const [personName, setPersonName] = useState('');
+  const [channelName, setChannelName] = useState('');
+  const [keyword, setKeyword] = useState('Early Money');
+  const [monitoringMode, setMonitoringMode] = useState<MonitoringMode>('from-date');
+  const [fromDate, setFromDate] = useState('2026-10-01');
+
+  const [validationError, setValidationError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [simulatedError, setSimulatedError] = useState<string | null>(null);
+  const [hasSearched, setHasSearched] = useState(true);
+  const [appliedFilter, setAppliedFilter] = useState({
+    personName: '',
+    channelName: '',
+    keyword: 'Early Money',
+    monitoringMode: 'from-date' as MonitoringMode,
+    fromDate: '2026-10-01',
+  });
+  const [menuId, setMenuId] = useState<string | null>(null);
+
+  const publicVideos = useMemo(() => videos.filter((v) => !v.isOwnChannel), [videos]);
+
+  const filteredResults = useMemo(() => {
+    if (!hasSearched) return [];
+    const p = appliedFilter.personName.trim().toLowerCase();
+    const ch = appliedFilter.channelName.trim().toLowerCase();
+    const kw = appliedFilter.keyword.trim().toLowerCase();
+
+    return publicVideos.filter((v) => {
+      const personMatch =
+        !p ||
+        v.persons.some((x) => x.toLowerCase().includes(p)) ||
+        v.title.toLowerCase().includes(p);
+      const channelMatch =
+        !ch ||
+        v.channelName.toLowerCase().includes(ch) ||
+        v.channelHandle.toLowerCase().includes(ch);
+      const kwMatch =
+        !kw ||
+        v.title.toLowerCase().includes(kw) ||
+        v.keywords.some((k) => k.toLowerCase().includes(kw));
+
+      const dateMatch =
+        appliedFilter.monitoringMode === 'daily' ||
+        !appliedFilter.fromDate ||
+        v.publishedIso >= appliedFilter.fromDate;
+
+      return personMatch && channelMatch && kwMatch && dateMatch;
+    });
+  }, [appliedFilter, hasSearched, publicVideos]);
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    setValidationError('');
+    setSimulatedError(null);
+
+    if (!personName.trim() && !channelName.trim() && !keyword.trim()) {
+      setValidationError(
+        'Please enter at least a person name, channel name, or issue/keyword to search.'
+      );
+      return;
+    }
+
+    setLoading(true);
+    window.setTimeout(() => {
+      setAppliedFilter({
+        personName,
+        channelName,
+        keyword,
+        monitoringMode,
+        fromDate,
+      });
+      setHasSearched(true);
+      setLoading(false);
+    }, 320);
+  };
+
+  const handleReset = () => {
+    setPersonName('');
+    setChannelName('');
+    setKeyword('');
+    setValidationError('');
+    setSimulatedError(null);
+    setAppliedFilter({
+      personName: '',
+      channelName: '',
+      keyword: '',
+      monitoringMode,
+      fromDate,
+    });
+    setHasSearched(false);
+  };
+
+  return (
+    <div className="space-y-6 hl-animate-in">
+      <PageHeader
+        title="Search & Detect"
+        description="Search public YouTube videos by person name, channel name, or issue/keyword to screen comments and collect evidence."
+      />
+
+      <DemoNoticeBanner compact />
+
+      {/* Search Form Card (Matches Sketch 4) */}
+      <section className="hl-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-[var(--hl-text)]">
+            Search for a Person / Issue / Keyword
+          </h2>
+          <button
+            type="button"
+            onClick={() =>
+              setSimulatedError((prev) =>
+                prev
+                  ? null
+                  : 'YouTube Data API search quota temporarily unavailable (Demo error state test).'
+              )
+            }
+            className="text-[11px] font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+          >
+            {simulatedError ? 'Clear Error State' : 'Test Error State'}
+          </button>
+        </div>
+
+        <form onSubmit={handleSearch} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label
+                htmlFor="sd-person"
+                className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1"
+              >
+                Person Name
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="sd-person"
+                  type="text"
+                  value={personName}
+                  onChange={(e) => {
+                    setPersonName(e.target.value);
+                    setValidationError('');
+                  }}
+                  placeholder="e.g., Maya Lin"
+                  className="hl-input pl-9"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sd-channel"
+                className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1"
+              >
+                Channel Name
+              </label>
+              <div className="relative">
+                <Tv className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="sd-channel"
+                  type="text"
+                  value={channelName}
+                  onChange={(e) => {
+                    setChannelName(e.target.value);
+                    setValidationError('');
+                  }}
+                  placeholder="e.g., Civic Pulse Reports"
+                  className="hl-input pl-9"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sd-keyword"
+                className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1"
+              >
+                Issue or Keyword
+              </label>
+              <div className="relative">
+                <Tag className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="sd-keyword"
+                  type="text"
+                  value={keyword}
+                  onChange={(e) => {
+                    setKeyword(e.target.value);
+                    setValidationError('');
+                  }}
+                  placeholder="e.g., Early Money, Czk Protest"
+                  className="hl-input pl-9"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-1 border-t border-[var(--hl-border)]">
+            <div className="flex flex-wrap items-center gap-4 text-xs pt-2 lg:pt-0">
+              <span className="font-semibold text-[var(--hl-text)]">Monitoring Period:</span>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--hl-text)]">
+                <input
+                  type="radio"
+                  name="sd-monitoring-mode"
+                  checked={monitoringMode === 'from-date'}
+                  onChange={() => setMonitoringMode('from-date')}
+                  className="accent-blue-500"
+                />
+                From a specific date
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--hl-text)]">
+                <input
+                  type="radio"
+                  name="sd-monitoring-mode"
+                  checked={monitoringMode === 'daily'}
+                  onChange={() => setMonitoringMode('daily')}
+                  className="accent-blue-500"
+                />
+                Daily (New content only)
+              </label>
+              {monitoringMode === 'from-date' && (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="sd-date" className="text-[var(--hl-text-secondary)]">
+                    From:
+                  </label>
+                  <input
+                    id="sd-date"
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => setFromDate(e.target.value)}
+                    className="hl-input w-auto py-1.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {(personName || channelName || keyword) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    addMonitoredIncident({
+                      personOrChannel: personName || channelName,
+                      issueOrKeyword: keyword,
+                      monitoringMode,
+                      fromDate,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/12 hover:bg-violet-500/20 px-3.5 py-2 text-xs font-semibold text-violet-200 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  Save &amp; Monitor
+                </button>
+              )}
+              <button
+                type="submit"
+                className="hl-btn-primary rounded-lg px-5 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-2"
+              >
+                <Search className="w-3.5 h-3.5" />
+                Search
+              </button>
+            </div>
+          </div>
+
+          {validationError && (
+            <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {validationError}
+            </p>
+          )}
+        </form>
+      </section>
+
+      {/* Search Results Card */}
+      <section className="hl-card p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-[var(--hl-text)]">Search Results</h2>
+          <span className="text-xs font-semibold text-[var(--hl-text-secondary)] tabular-nums">
+            Total Videos : {loading || simulatedError ? '—' : filteredResults.length}
+          </span>
+        </div>
+
+        {simulatedError ? (
+          <ErrorState
+            title="Search Request Failed"
+            description={simulatedError}
+            action={
+              <button
+                type="button"
+                onClick={() => setSimulatedError(null)}
+                className="rounded-lg bg-red-600 hover:bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Retry Search
+              </button>
+            }
+          />
+        ) : loading ? (
+          <LoadingSkeleton rows={3} />
+        ) : !hasSearched ? (
+          <EmptyState
+            title="Ready to Search Public YouTube Content"
+            description="Enter a person name, channel name, or keyword above and click Search."
+          />
+        ) : filteredResults.length === 0 ? (
+          <EmptyState
+            title="No matching YouTube videos found"
+            description="Try broadening your keyword, removing date constraints, or searching for 'Early Money' or 'Maya Lin' in this demo dataset."
+            action={
+              <button
+                type="button"
+                onClick={handleReset}
+                className="rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-1.5 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+              >
+                Reset Search Filters
+              </button>
+            }
+          />
+        ) : (
+          <div className="divide-y divide-[var(--hl-border)]">
+            {filteredResults.map((vid) => (
+              <div
+                key={vid.id}
+                className="py-4 first:pt-1 last:pb-1 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+              >
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                  <VideoThumbnail
+                    title={vid.title}
+                    channelName={vid.channelName}
+                    duration={vid.duration}
+                    theme={vid.thumbnailTheme}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h3 className="text-sm font-bold text-[var(--hl-text)] leading-snug">
+                      {vid.title}
+                    </h3>
+                    <div className="text-xs text-[var(--hl-text-secondary)]">
+                      Channel: <span className="text-[var(--hl-text)] font-medium">{vid.channelName}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
+                      <a
+                        href={vid.youtubeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 font-medium"
+                      >
+                        Original YouTube Link
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <span>|</span>
+                      <span>
+                        Published: {vid.publishedAt} ({vid.publishedRelative})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between lg:justify-end gap-4 shrink-0">
+                  <div className="text-xs space-y-0.5 tabular-nums min-w-[130px] border-l border-[var(--hl-border)] pl-3">
+                    <div className="text-[var(--hl-text-secondary)]">
+                      Comments:{' '}
+                      <strong className="text-[var(--hl-text)]">
+                        {vid.totalComments.toLocaleString()}
+                      </strong>
+                    </div>
+                    <div className="text-[var(--hl-text-secondary)]">
+                      Harmful:{' '}
+                      <strong className="text-red-300">
+                        {vid.harmfulComments.toLocaleString()}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <SeverityBadge severity={vid.severity} />
+
+                  <button
+                    type="button"
+                    onClick={() => openEvidenceModalForVideo(vid)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-blue-400" />
+                    Collect Evidence
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-label={`More options for ${vid.title}`}
+                      onClick={() => setMenuId((c) => (c === vid.id ? null : vid.id))}
+                      className="rounded-lg p-1.5 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+                    {menuId === vid.id && (
+                      <div className="absolute right-0 mt-1 w-44 rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-elevated)] shadow-[var(--hl-shadow-md)] z-20 p-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuId(null);
+                            openEvidenceModalForVideo(vid);
+                          }}
+                          className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                        >
+                          Collect Evidence
+                        </button>
+                        <a
+                          href={vid.youtubeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setMenuId(null)}
+                          className="block w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)]"
+                        >
+                          Open on YouTube
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
