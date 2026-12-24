@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Download,
   ExternalLink,
@@ -22,7 +23,6 @@ import {
 import { SeverityBadge, StatusBadge } from '../../components/ui/Badges';
 import { ConfirmDialog, ModalDialog } from '../../components/ui/ModalDialog';
 import {
-  DemoNoticeBanner,
   EmptyState,
   PageHeader,
   Tabs,
@@ -32,10 +32,6 @@ import { useHarmLock } from '../../context/HarmLockContext';
 import type { CybercrimeReport, SeverityLevel, VideoCommentItem } from '../../types/harmlock';
 import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 
-/**
- * Highlights detected important words/phrases inline within a comment string
- * for clear human-readable explainability.
- */
 function renderHighlightedComment(text: string, phrases?: string[]): React.ReactNode {
   if (!phrases || phrases.length === 0) return text;
 
@@ -53,12 +49,26 @@ function renderHighlightedComment(text: string, phrases?: string[]): React.React
     return (
       <mark
         key={idx}
-        className="rounded px-1 py-0.5 bg-red-500/20 text-red-200 border-b border-red-400 font-medium"
+        style={{
+          color: 'var(--hl-severe-fg)',
+          backgroundColor: 'var(--hl-severe-bg)',
+          borderColor: 'var(--hl-severe-solid)',
+        }}
+        className="rounded px-1 py-0.5 border-b font-medium"
       >
         {part}
       </mark>
     );
   });
+}
+
+function buildSampleXaiFeatures(comment: VideoCommentItem) {
+  const phrases = comment.importantPhrases || [];
+  const baseWeight = comment.severity === 'Severe' ? 0.42 : comment.severity === 'Moderate' ? 0.28 : 0.14;
+  return phrases.map((phrase, index) => ({
+    phrase,
+    weight: Number(Math.max(0.08, baseWeight - index * 0.08).toFixed(2)),
+  }));
 }
 
 export const VideosCommentsPage: React.FC = () => {
@@ -84,12 +94,17 @@ export const VideosCommentsPage: React.FC = () => {
   const [selectedVideoId, setSelectedVideoId] = useState(ownVideos[0]?.id || '');
   const severityFilter = creatorSeverityPreset;
   const setSeverityFilter = setCreatorSeverityPreset;
+  const [expandedXaiIds, setExpandedXaiIds] = useState<Record<string, boolean>>({});
   const [reviewingComment, setReviewingComment] = useState<VideoCommentItem | null>(null);
   const [reviewStep, setReviewStep] = useState<'review' | 'report-preview'>('review');
   const [reportTitle, setReportTitle] = useState('');
   const [reportRemarks, setReportRemarks] = useState('');
   const [generatedSingleReport, setGeneratedSingleReport] = useState<CybercrimeReport | null>(null);
   const [confirmRejectItem, setConfirmRejectItem] = useState<VideoCommentItem | null>(null);
+
+  const toggleXai = (id: string) => {
+    setExpandedXaiIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const openCommentReviewModal = (cmt: VideoCommentItem) => {
     setReviewingComment(cmt);
@@ -125,50 +140,83 @@ export const VideosCommentsPage: React.FC = () => {
     }
   };
 
+  const buildSingleReportPayload = (cmt: VideoCommentItem) => {
+    const parentVid = ownVideos.find((v) => v.id === cmt.videoId);
+    const matchingHistory = moderationHistory
+      .filter((h) => h.commentId === cmt.id)
+      .map((h) => `${h.actionTimestamp} — ${h.actionTaken} → ${h.actionResult}`);
+
+    return {
+      title: reportTitle.trim() || `Incident Report — ${cmt.id} (${cmt.authorHandle})`,
+      status: 'Generated' as const,
+      videoId: cmt.videoId,
+      videoTitle: cmt.videoTitle,
+      videoUrl: cmt.videoUrl,
+      channelName: cmt.channelName,
+      videoPublishedAt: parentVid?.publishedAt || cmt.publishedAt,
+      highestSeverity: cmt.severity,
+      selectedComments: [
+        {
+          commentId: cmt.id,
+          authorName: cmt.authorName,
+          authorHandle: cmt.authorHandle,
+          commentText: cmt.commentText,
+          publishedAt: cmt.publishedAt,
+          classification: cmt.classification,
+          severity: cmt.severity,
+          confidenceScore: cmt.confidenceScore,
+          explanation: cmt.explanation,
+          moderationState: cmt.moderationState,
+          actionTimestamp: cmt.actionTimestamp,
+          moderationHistoryNotes:
+            matchingHistory.length > 0
+              ? matchingHistory
+              : ['No prior moderation action executed (Demo).'],
+        },
+      ],
+      incidentSummary: `Single-comment incident documentation for ${cmt.id} posted by ${cmt.authorName} (${cmt.authorHandle}) on "${cmt.videoTitle}". AI predicted ${cmt.severity} (${cmt.confidenceScore}% sample confidence) — automated indicator requiring human verification.`,
+      userRemarks: reportRemarks.trim(),
+      ownerRole: 'creator' as const,
+    };
+  };
+
   return (
     <div className="space-y-6 hl-animate-in">
       <PageHeader
         title="Videos & Comments"
-        description="Severity-based automatic comment moderation, explainable AI confidence indicators, and creator review workflow."
+        description="Severity-based automatic comment moderation, Explainable AI (SHAP/LIME) indicators, and creator review workflow."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate('channel-settings')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3 py-2 text-xs font-medium text-[var(--hl-text)] cursor-pointer"
-            >
-              <Sliders className="w-3.5 h-3.5 text-blue-400" />
-              Thresholds ({settings.severeConfidenceThreshold}% Demo)
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate('channel-settings')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3 py-2 text-xs font-medium text-[var(--hl-text)] cursor-pointer"
+          >
+            <Sliders className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
+            Thresholds ({settings.severeConfidenceThreshold}% Demo)
+          </button>
         }
       />
 
-      <DemoNoticeBanner
-        compact
-        customText="DEMO SIMULATION: AI severity labels, confidence percentages (e.g., 96%, 82%, 91%, 98%), and automatic comment rejections are illustrative frontend sample outputs—not real ML model evaluations or live YouTube removals."
-      />
-
-      {/* Active Policy Summary & Simulation Controls */}
+      {/* Streamlined Policy & Auto-Moderation Bar */}
       <section className="hl-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-1 font-semibold text-violet-200">
+          <span className="inline-flex items-center gap-1.5 rounded-full hl-pill-violet px-2.5 py-0.5 font-semibold">
             <Sparkles className="w-3.5 h-3.5" />
             Severity Policy (Demo)
           </span>
           <span className="text-[var(--hl-text-secondary)]">
             Severe ≥ <strong className="text-[var(--hl-text)]">{settings.severeConfidenceThreshold}%</strong>:{' '}
-            <strong className="text-red-300">
+            <strong className="text-[var(--hl-severe-fg)]">
               {settings.autoModerationEnabled ? 'Auto-Reject (Demo)' : 'Pending Review'}
             </strong>
           </span>
           <span className="text-[var(--hl-text-muted)]">•</span>
           <span className="text-[var(--hl-text-secondary)]">
-            Moderate: <strong className="text-amber-300">Creator Review</strong>
+            Moderate: <strong className="text-[var(--hl-moderate-fg)]">Creator Review</strong>
           </span>
           <span className="text-[var(--hl-text-muted)]">•</span>
           <span className="text-[var(--hl-text-secondary)]">
-            Low / Neither: <strong className="text-emerald-300">Kept Visible</strong>
+            Low / Neither: <strong className="text-[var(--hl-neither-fg)]">Kept Visible</strong>
           </span>
         </div>
 
@@ -179,20 +227,20 @@ export const VideosCommentsPage: React.FC = () => {
             className="hl-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Run Auto-Moderation (Demo)
+            Run Auto-Moderation
           </button>
           <button
             type="button"
             onClick={() => runAutoModerationSweep({ simulateFailure: true })}
-            className="rounded-lg border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-medium text-red-200 cursor-pointer inline-flex items-center gap-1.5"
+            className="rounded-lg hl-pill-danger hover:opacity-90 px-3 py-1.5 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
           >
             <AlertTriangle className="w-3.5 h-3.5" />
-            Simulate Auto-Action Failure
+            Simulate Failure
           </button>
         </div>
       </section>
 
-      {/* Main Workspace Tabs: Channel Comments vs Moderation History */}
+      {/* Main Workspace Tabs */}
       <Tabs
         ariaLabel="Videos and moderation history"
         activeTab={pageTab}
@@ -208,15 +256,15 @@ export const VideosCommentsPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-[var(--hl-text)] flex items-center gap-2">
-                <History className="w-4 h-4 text-blue-400" />
+                <History className="w-4 h-4 text-[var(--hl-accent-fg)]" />
                 Moderation Action History (Demo)
               </h2>
               <p className="text-xs text-[var(--hl-text-secondary)] mt-0.5">
-                Simulated log of automatic Severe rejections, failed action attempts, and creator review decisions.
+                Audit log of automatic Severe rejections, failed attempts, and creator review decisions.
               </p>
             </div>
-            <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-violet-200">
-              Simulated Demo Audit Log
+            <span className="rounded-full hl-pill-violet px-2.5 py-0.5 text-[11px] font-semibold">
+              Demo Audit Log
             </span>
           </div>
 
@@ -232,11 +280,11 @@ export const VideosCommentsPage: React.FC = () => {
                   <tr>
                     <th scope="col">Comment ID</th>
                     <th scope="col">Author</th>
-                    <th scope="col">Predicted Severity</th>
+                    <th scope="col">Severity</th>
                     <th scope="col">AI Confidence</th>
                     <th scope="col">Action Taken</th>
-                    <th scope="col">Action Timestamp</th>
-                    <th scope="col">Action Result</th>
+                    <th scope="col">Timestamp</th>
+                    <th scope="col">Result</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -252,10 +300,10 @@ export const VideosCommentsPage: React.FC = () => {
                         <SeverityBadge severity={entry.predictedSeverity} size="sm" />
                       </td>
                       <td className="text-xs font-semibold text-[var(--hl-text)] tabular-nums">
-                        {entry.confidenceScore}% <span className="text-[var(--hl-text-muted)] font-normal">(Sample)</span>
+                        {entry.confidenceScore}%
                       </td>
                       <td className="text-xs text-[var(--hl-text)]">{entry.actionTaken}</td>
-                      <td className="text-xs text-[var(--hl-text-secondary)] tabular-nums">
+                      <td className="text-xs text-[var(--hl-text-secondary)] tabular-nums whitespace-nowrap">
                         {entry.actionTimestamp}
                       </td>
                       <td>
@@ -285,7 +333,7 @@ export const VideosCommentsPage: React.FC = () => {
                     onClick={() => setSelectedVideoId(vid.id)}
                     className={`text-left rounded-xl border p-3 transition-colors cursor-pointer flex flex-col gap-2.5 ${
                       active
-                        ? 'border-blue-500 bg-blue-500/12'
+                        ? 'border-[var(--hl-indigo)] bg-[var(--hl-accent-bg)]/70'
                         : 'border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)]'
                     }`}
                   >
@@ -303,7 +351,7 @@ export const VideosCommentsPage: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--hl-border)]/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--hl-border)]">
                       <SeverityBadge severity={vid.severity} size="sm" />
                       <span className="text-[11px] text-[var(--hl-text-muted)] tabular-nums whitespace-nowrap">
                         {vid.harmfulComments} flagged
@@ -330,7 +378,7 @@ export const VideosCommentsPage: React.FC = () => {
                       href={selectedVideo.youtubeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300"
+                      className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
                     >
                       View on YouTube
                       <ExternalLink className="w-3 h-3" />
@@ -342,7 +390,7 @@ export const VideosCommentsPage: React.FC = () => {
                   onClick={() => openEvidenceModalForVideo(selectedVideo)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer shrink-0"
                 >
-                  <FileText className="w-3.5 h-3.5 text-blue-400" />
+                  <FileText className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
                   Collect Evidence
                 </button>
               </div>
@@ -382,7 +430,7 @@ export const VideosCommentsPage: React.FC = () => {
                   description="Switch tabs above to inspect other comments on this video."
                 />
               ) : (
-                <div className="space-y-3.5">
+                <div className="divide-y divide-[var(--hl-border)]">
                   {videoComments.map((cmt) => {
                     const isSevere = cmt.severity === 'Severe';
                     const isModerate = cmt.severity === 'Moderate';
@@ -390,18 +438,16 @@ export const VideosCommentsPage: React.FC = () => {
                     const isNeither = cmt.severity === 'Neither';
 
                     const statusBadgeLabel =
-                      cmt.moderationState === 'Pending' && isModerate
-                        ? 'Pending Review'
-                        : cmt.moderationState === 'Pending' && isSevere
+                      cmt.moderationState === 'Pending' && (isModerate || isSevere)
                         ? 'Pending Review'
                         : cmt.moderationState;
 
+                    const xaiOpen = Boolean(expandedXaiIds[cmt.id]);
+                    const xaiFeatures = buildSampleXaiFeatures(cmt);
+
                     return (
-                      <article
-                        key={cmt.id}
-                        className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-3"
-                      >
-                        {/* Header Row: Author + Severity + Separate Confidence + Action Status */}
+                      <article key={cmt.id} className="py-4 first:pt-2 last:pb-1 space-y-3">
+                        {/* Author + Badges Row */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="text-xs">
                             <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)] mr-2">
@@ -414,104 +460,128 @@ export const VideosCommentsPage: React.FC = () => {
                             <span className="text-[var(--hl-text-muted)]">• {cmt.publishedAt}</span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <SeverityBadge severity={cmt.severity} size="sm" />
                             <span
-                              title="Illustrative sample AI confidence score (separate from severity category)"
-                              className="inline-flex items-center gap-1 rounded-full border border-blue-500/35 bg-blue-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-blue-200 tabular-nums"
+                              title="Illustrative sample AI confidence score"
+                              className="inline-flex items-center rounded-full hl-pill-accent px-2.5 py-0.5 text-[11px] font-semibold tabular-nums"
                             >
-                              Confidence: {cmt.confidenceScore}% (Sample)
+                              {cmt.confidenceScore}% Confidence
                             </span>
                             <StatusBadge status={statusBadgeLabel} />
                           </div>
                         </div>
 
-                        {/* Comment Text with Highlighted Important Phrases */}
-                        <blockquote className="rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface)] px-3.5 py-2.5 text-sm text-[var(--hl-text)] leading-relaxed">
+                        {/* Comment Quote */}
+                        <blockquote className="rounded-xl bg-[var(--hl-surface-muted)] px-4 py-3 text-sm text-[var(--hl-text)] leading-relaxed">
                           &ldquo;{renderHighlightedComment(cmt.commentText, cmt.importantPhrases)}&rdquo;
                         </blockquote>
 
-                        {/* Explainability & Prediction Metadata */}
-                        <div className="rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface)]/70 p-3 space-y-2 text-xs">
+                        {/* AI Rationale + Explainable AI (SHAP/LIME) Toggle */}
+                        <div className="space-y-2 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <span className="font-semibold text-blue-300">
-                                AI Prediction: {cmt.classification}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-[var(--hl-accent-fg)]">
+                                {cmt.classification}
                               </span>
-                              <span className="text-[11px] text-[var(--hl-text-muted)] ml-2">
-                                (AI indicator — not verified fact)
-                              </span>
-                            </div>
-                            {cmt.recommendedAction && (
-                              <span className="text-[11px] text-amber-300 font-medium">
-                                Recommended Action: <strong>{cmt.recommendedAction}</strong>
-                              </span>
-                            )}
-                          </div>
-
-                          {cmt.explanation && (
-                            <p className="text-[var(--hl-text-secondary)] leading-relaxed">
-                              <strong className="text-[var(--hl-text)]">Reason:</strong> {cmt.explanation}
-                            </p>
-                          )}
-
-                          {cmt.importantPhrases && cmt.importantPhrases.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              <span className="text-[11px] text-[var(--hl-text-muted)]">
-                                Important detected phrases:
-                              </span>
-                              {cmt.importantPhrases.map((phrase) => (
-                                <span
-                                  key={phrase}
-                                  className="rounded border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-200"
-                                >
-                                  {phrase}
+                              {cmt.explanation && (
+                                <span className="text-[var(--hl-text-secondary)]">
+                                  — {cmt.explanation}
                                 </span>
-                              ))}
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleXai(cmt.id)}
+                              aria-expanded={xaiOpen}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--hl-violet-fg)] hover:underline cursor-pointer shrink-0"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              SHAP / LIME Explanation
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 transition-transform ${
+                                  xaiOpen ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+
+                          {xaiOpen && (
+                            <div className="rounded-xl border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)]/45 p-3.5 space-y-2.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-semibold text-[var(--hl-violet-fg)]">
+                                  Explainable AI Token Attribution (SHAP / LIME Sample)
+                                </span>
+                                <span className="text-[var(--hl-text-muted)]">
+                                  Positive contribution toward {cmt.severity} flag
+                                </span>
+                              </div>
+                              {xaiFeatures.length === 0 ? (
+                                <p className="text-[11px] text-[var(--hl-text-secondary)]">
+                                  No high-impact cyberbullying trigger tokens detected for this comment.
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {xaiFeatures.map((feat) => (
+                                    <div key={feat.phrase} className="flex items-center gap-3 text-[11px]">
+                                      <span className="w-40 truncate font-mono-code text-[var(--hl-text)]">
+                                        &ldquo;{feat.phrase}&rdquo;
+                                      </span>
+                                      <div className="flex-1 h-2 rounded-full bg-[var(--hl-surface)] border border-[var(--hl-border)] overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-rose-500"
+                                          style={{ width: `${Math.min(100, feat.weight * 200)}%` }}
+                                        />
+                                      </div>
+                                      <span className="w-12 text-right font-mono-code font-semibold text-[var(--hl-severe-fg)] tabular-nums">
+                                        +{feat.weight}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
 
-                          {/* Action Result + Timestamp Strip */}
-                          <div className="pt-1.5 border-t border-[var(--hl-border)]/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--hl-text-secondary)]">
-                            <span>
-                              Moderation Status:{' '}
-                              <strong className="text-[var(--hl-text)]">{statusBadgeLabel}</strong>
-                              {cmt.moderationResultNote ? ` — ${cmt.moderationResultNote}` : ''}
-                            </span>
-                            {cmt.actionTimestamp && (
-                              <span className="inline-flex items-center gap-1 text-[var(--hl-text-muted)] tabular-nums shrink-0">
-                                <Clock className="w-3 h-3" />
-                                {cmt.actionTimestamp}
-                              </span>
-                            )}
-                          </div>
+                          {/* Status & Timestamp */}
+                          {(cmt.moderationResultNote || cmt.actionTimestamp) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--hl-text-secondary)]">
+                              <span>{cmt.moderationResultNote}</span>
+                              {cmt.actionTimestamp && (
+                                <span className="inline-flex items-center gap-1 text-[var(--hl-text-muted)] tabular-nums shrink-0">
+                                  <Clock className="w-3 h-3" />
+                                  {cmt.actionTimestamp}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        {/* Severity-Specific Actions (No generic Remove Comment button!) */}
+                        {/* Actions Row */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                           <span className="text-[11px] text-[var(--hl-text-muted)]">
                             {isSevere && cmt.moderationState === 'Auto-Rejected by HarmLock (Demo)'
-                              ? 'Evidence preserved prior to automatic moderation under Severe threshold (Demo).'
+                              ? 'Evidence preserved prior to automatic moderation (Demo).'
                               : isSevere && cmt.moderationState === 'Action Failed'
                               ? 'Automatic rejection failed — manual review or retry required.'
                               : isModerate
-                              ? 'Creator review required before any moderation decision.'
+                              ? 'Creator review required before moderation.'
                               : isLow
-                              ? 'Low severity comments remain visible — No Action Required.'
-                              : 'Benign comment kept visible — Normal Comment.'}
+                              ? 'Low severity — No Action Required.'
+                              : 'Benign comment kept visible.'}
                           </span>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {/* SEVERE: Auto-rejected -> no redundant Remove button */}
                             {isSevere && cmt.moderationState === 'Action Failed' && (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => retryAutoModeration(cmt.id)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 px-3 py-1.5 text-xs font-semibold text-red-200 cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-lg hl-pill-danger hover:opacity-90 px-3 py-1.5 text-xs font-semibold cursor-pointer"
                                 >
                                   <RefreshCw className="w-3.5 h-3.5" />
-                                  Retry Auto-Reject (Demo)
+                                  Retry Auto-Reject
                                 </button>
                                 <button
                                   type="button"
@@ -539,7 +609,7 @@ export const VideosCommentsPage: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => moderateComment(cmt.id, 'hold')}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/12 hover:bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-lg hl-pill-warning hover:opacity-90 px-3 py-1.5 text-xs font-semibold cursor-pointer"
                                   >
                                     <PauseOctagon className="w-3.5 h-3.5" />
                                     Hold for Review
@@ -547,7 +617,6 @@ export const VideosCommentsPage: React.FC = () => {
                                 </>
                               )}
 
-                            {/* MODERATE: Review Comment + Hold for Review */}
                             {isModerate && (
                               <>
                                 <button
@@ -561,7 +630,7 @@ export const VideosCommentsPage: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => moderateComment(cmt.id, 'hold')}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/12 hover:bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-lg hl-pill-warning hover:opacity-90 px-3 py-1.5 text-xs font-semibold cursor-pointer"
                                 >
                                   <PauseOctagon className="w-3.5 h-3.5" />
                                   Hold for Review
@@ -569,16 +638,22 @@ export const VideosCommentsPage: React.FC = () => {
                               </>
                             )}
 
-                            {/* LOW & NEITHER: No Remove or Hold buttons */}
                             {isLow && (
-                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-200">
+                              <span
+                                style={{
+                                  color: 'var(--hl-low-fg)',
+                                  backgroundColor: 'var(--hl-low-bg)',
+                                  borderColor: 'var(--hl-low-border)',
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium"
+                              >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 No Action Required
                               </span>
                             )}
 
                             {isNeither && (
-                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-xs font-medium text-blue-200">
+                              <span className="inline-flex items-center gap-1.5 rounded-lg hl-pill-success px-3 py-1 text-xs font-medium">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 Normal Comment
                               </span>
@@ -624,7 +699,7 @@ export const VideosCommentsPage: React.FC = () => {
                   setGeneratedSingleReport(null);
                   setReviewStep('report-preview');
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-semibold text-violet-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg hl-pill-violet hover:opacity-90 px-3 py-2 text-xs font-semibold cursor-pointer"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
                 Generate Incident Report
@@ -639,7 +714,7 @@ export const VideosCommentsPage: React.FC = () => {
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] px-3 py-2 text-xs font-medium text-[var(--hl-text)] cursor-pointer"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--hl-success-fg)]" />
                   Approve / Keep Visible
                 </button>
                 <button
@@ -648,7 +723,7 @@ export const VideosCommentsPage: React.FC = () => {
                     moderateComment(reviewingComment.id, 'hold');
                     closeCommentReviewModal();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-warning px-3 py-2 text-xs font-semibold cursor-pointer"
                 >
                   <PauseOctagon className="w-3.5 h-3.5" />
                   Hold for Review
@@ -659,7 +734,7 @@ export const VideosCommentsPage: React.FC = () => {
                     moderateComment(reviewingComment.id, 'flag');
                     closeCommentReviewModal();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/35 px-3 py-2 text-xs font-medium text-blue-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-accent px-3 py-2 text-xs font-medium cursor-pointer"
                 >
                   <Flag className="w-3.5 h-3.5" />
                   Flag for Audit
@@ -722,50 +797,10 @@ export const VideosCommentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    const parentVid = ownVideos.find((v) => v.id === reviewingComment.videoId);
-                    const matchingHistory = moderationHistory
-                      .filter((h) => h.commentId === reviewingComment.id)
-                      .map(
-                        (h) =>
-                          `${h.actionTimestamp} — ${h.actionTaken} → ${h.actionResult}`
-                      );
-                    const created = generateFinalReport({
-                      title:
-                        reportTitle.trim() ||
-                        `Incident Report — ${reviewingComment.id} (${reviewingComment.authorHandle})`,
-                      status: 'Generated',
-                      videoId: reviewingComment.videoId,
-                      videoTitle: reviewingComment.videoTitle,
-                      videoUrl: reviewingComment.videoUrl,
-                      channelName: reviewingComment.channelName,
-                      videoPublishedAt: parentVid?.publishedAt || reviewingComment.publishedAt,
-                      highestSeverity: reviewingComment.severity,
-                      selectedComments: [
-                        {
-                          commentId: reviewingComment.id,
-                          authorName: reviewingComment.authorName,
-                          authorHandle: reviewingComment.authorHandle,
-                          commentText: reviewingComment.commentText,
-                          publishedAt: reviewingComment.publishedAt,
-                          classification: reviewingComment.classification,
-                          severity: reviewingComment.severity,
-                          confidenceScore: reviewingComment.confidenceScore,
-                          explanation: reviewingComment.explanation,
-                          moderationState: reviewingComment.moderationState,
-                          actionTimestamp: reviewingComment.actionTimestamp,
-                          moderationHistoryNotes:
-                            matchingHistory.length > 0
-                              ? matchingHistory
-                              : ['No prior moderation action executed (Demo).'],
-                        },
-                      ],
-                      incidentSummary: `Single-comment incident documentation for ${reviewingComment.id} posted by ${reviewingComment.authorName} (${reviewingComment.authorHandle}) on "${reviewingComment.videoTitle}". AI predicted ${reviewingComment.severity} (${reviewingComment.confidenceScore}% sample confidence) — automated indicator requiring human verification.`,
-                      userRemarks: reportRemarks.trim(),
-                      ownerRole: 'creator',
-                    });
+                    const created = generateFinalReport(buildSingleReportPayload(reviewingComment));
                     setGeneratedSingleReport(created);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3.5 py-2 text-xs font-semibold text-blue-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-accent hover:opacity-90 px-3.5 py-2 text-xs font-semibold cursor-pointer"
                 >
                   <FileCheck2 className="w-3.5 h-3.5" />
                   Save to Generated Reports
@@ -773,47 +808,7 @@ export const VideosCommentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    const parentVid = ownVideos.find((v) => v.id === reviewingComment.videoId);
-                    const matchingHistory = moderationHistory
-                      .filter((h) => h.commentId === reviewingComment.id)
-                      .map(
-                        (h) =>
-                          `${h.actionTimestamp} — ${h.actionTaken} → ${h.actionResult}`
-                      );
-                    const created = generateFinalReport({
-                      title:
-                        reportTitle.trim() ||
-                        `Incident Report — ${reviewingComment.id} (${reviewingComment.authorHandle})`,
-                      status: 'Generated',
-                      videoId: reviewingComment.videoId,
-                      videoTitle: reviewingComment.videoTitle,
-                      videoUrl: reviewingComment.videoUrl,
-                      channelName: reviewingComment.channelName,
-                      videoPublishedAt: parentVid?.publishedAt || reviewingComment.publishedAt,
-                      highestSeverity: reviewingComment.severity,
-                      selectedComments: [
-                        {
-                          commentId: reviewingComment.id,
-                          authorName: reviewingComment.authorName,
-                          authorHandle: reviewingComment.authorHandle,
-                          commentText: reviewingComment.commentText,
-                          publishedAt: reviewingComment.publishedAt,
-                          classification: reviewingComment.classification,
-                          severity: reviewingComment.severity,
-                          confidenceScore: reviewingComment.confidenceScore,
-                          explanation: reviewingComment.explanation,
-                          moderationState: reviewingComment.moderationState,
-                          actionTimestamp: reviewingComment.actionTimestamp,
-                          moderationHistoryNotes:
-                            matchingHistory.length > 0
-                              ? matchingHistory
-                              : ['No prior moderation action executed (Demo).'],
-                        },
-                      ],
-                      incidentSummary: `Single-comment incident documentation for ${reviewingComment.id} posted by ${reviewingComment.authorName} (${reviewingComment.authorHandle}) on "${reviewingComment.videoTitle}". AI predicted ${reviewingComment.severity} (${reviewingComment.confidenceScore}% sample confidence) — automated indicator requiring human verification.`,
-                      userRemarks: reportRemarks.trim(),
-                      ownerRole: 'creator',
-                    });
+                    const created = generateFinalReport(buildSingleReportPayload(reviewingComment));
                     setGeneratedSingleReport(created);
                     downloadCybercrimeReportPdf(created);
                   }}
@@ -831,7 +826,7 @@ export const VideosCommentsPage: React.FC = () => {
           <div className="space-y-4 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={reviewingComment.severity} />
-              <span className="rounded-full border border-blue-500/35 bg-blue-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-blue-200 tabular-nums">
+              <span className="rounded-full hl-pill-accent px-2.5 py-0.5 text-[11px] font-semibold tabular-nums">
                 AI Confidence: {reviewingComment.confidenceScore}% (Sample)
               </span>
               <StatusBadge status={reviewingComment.moderationState} />
@@ -846,8 +841,8 @@ export const VideosCommentsPage: React.FC = () => {
                 &rdquo;
               </p>
             </div>
-            <div className="space-y-1.5">
-              <div className="font-semibold text-blue-300">
+            <div className="space-y-2">
+              <div className="font-semibold text-[var(--hl-accent-fg)]">
                 AI Prediction: {reviewingComment.classification} (not verified conduct)
               </div>
               {reviewingComment.explanation && (
@@ -855,7 +850,20 @@ export const VideosCommentsPage: React.FC = () => {
                   Reason: {reviewingComment.explanation}
                 </p>
               )}
-              <div className="flex items-center gap-1.5 text-amber-300 pt-1">
+              {buildSampleXaiFeatures(reviewingComment).length > 0 && (
+                <div className="rounded-xl border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)]/45 p-3 space-y-1.5">
+                  <div className="font-semibold text-[var(--hl-violet-fg)]">
+                    SHAP / LIME Key Feature Contributions (Sample)
+                  </div>
+                  {buildSampleXaiFeatures(reviewingComment).map((f) => (
+                    <div key={f.phrase} className="flex items-center justify-between text-[11px]">
+                      <span className="font-mono-code text-[var(--hl-text)]">&ldquo;{f.phrase}&rdquo;</span>
+                      <span className="font-mono-code font-semibold text-[var(--hl-severe-fg)]">+{f.weight}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 text-[var(--hl-warning-fg)] pt-1">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>
                   Recommended Moderation Action:{' '}
@@ -863,7 +871,7 @@ export const VideosCommentsPage: React.FC = () => {
                 </span>
               </div>
               {youtubeChannel.connectionState !== 'connected' && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200 mt-2">
+                <div className="rounded-lg hl-pill-warning p-2.5 text-[11px] mt-2">
                   Note: Channel connection is currently inactive — manual rejection actions will report Action Failed until the channel is authorized.
                 </div>
               )}
@@ -876,23 +884,23 @@ export const VideosCommentsPage: React.FC = () => {
             {generatedSingleReport ? (
               <div
                 role="status"
-                className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 p-4 flex items-start gap-3"
+                className="rounded-xl hl-pill-success p-4 flex items-start gap-3"
               >
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
                 <div>
-                  <div className="text-sm font-bold text-emerald-200">
+                  <div className="text-sm font-bold">
                     Incident Report Generated &amp; Saved ({generatedSingleReport.reportNumber})
                   </div>
-                  <p className="text-xs text-emerald-100/90 mt-0.5">
+                  <p className="text-xs text-[var(--hl-text-secondary)] mt-0.5">
                     Saved under <strong>Reports → Generated Reports</strong> (Demo). The YouTube comment was NOT modified or removed.
                   </p>
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 flex items-start gap-2.5 text-[11px] text-amber-100/90">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <div className="rounded-xl hl-pill-warning p-3 flex items-start gap-2.5 text-[11px]">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Report Preview (Demo Mode):</strong> AI severity and confidence scores are automated screening predictions, not verified facts. Generating this report records evidence for this single comment only and does <strong>not</strong> remove or alter the YouTube comment.
+                  <strong>Report Preview (Demo Mode):</strong> AI severity and confidence scores are automated screening predictions, not verified facts. Generating this report records evidence for this single comment only.
                 </span>
               </div>
             )}
@@ -927,15 +935,14 @@ export const VideosCommentsPage: React.FC = () => {
               </div>
             )}
 
-            {/* Formal Single-Comment Report Preview Document */}
             <article className="rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--hl-border)] pb-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono-code text-[11px] uppercase text-blue-400">
+                    <span className="font-mono-code text-[11px] uppercase text-[var(--hl-accent-fg)]">
                       {generatedSingleReport?.reportNumber || 'REPORT PREVIEW (DEMO)'}
                     </span>
-                    <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                    <span className="rounded-full hl-pill-violet px-2 py-0.5 text-[10px] font-semibold">
                       Single Comment Scope
                     </span>
                   </div>
@@ -945,8 +952,8 @@ export const VideosCommentsPage: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2">
                   <SeverityBadge severity={reviewingComment.severity} />
-                  <span className="rounded-full border border-blue-500/35 bg-blue-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-blue-200 tabular-nums">
-                    AI Confidence: {reviewingComment.confidenceScore}% (Demo)
+                  <span className="rounded-full hl-pill-accent px-2.5 py-0.5 text-[11px] font-semibold tabular-nums">
+                    AI Confidence: {reviewingComment.confidenceScore}%
                   </span>
                 </div>
               </div>
@@ -983,7 +990,7 @@ export const VideosCommentsPage: React.FC = () => {
                       href={reviewingComment.videoUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-blue-400 hover:underline break-all"
+                      className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline break-all"
                     >
                       {reviewingComment.videoUrl} <ExternalLink className="w-3 h-3 shrink-0" />
                     </a>
@@ -1004,7 +1011,7 @@ export const VideosCommentsPage: React.FC = () => {
                 <div className="font-semibold text-[var(--hl-text-secondary)] uppercase text-[11px]">
                   AI Detection Reason (Demo Indicator — Not Verified Fact)
                 </div>
-                <div className="font-semibold text-blue-300">
+                <div className="font-semibold text-[var(--hl-accent-fg)]">
                   {reviewingComment.classification}
                 </div>
                 {reviewingComment.explanation && (
@@ -1023,21 +1030,6 @@ export const VideosCommentsPage: React.FC = () => {
                   <strong>{reviewingComment.moderationState}</strong>
                   {reviewingComment.actionTimestamp ? ` (${reviewingComment.actionTimestamp})` : ''}
                 </div>
-                {moderationHistory.filter((h) => h.commentId === reviewingComment.id).length > 0 ? (
-                  <ul className="list-disc pl-5 text-[var(--hl-text-secondary)] space-y-0.5">
-                    {moderationHistory
-                      .filter((h) => h.commentId === reviewingComment.id)
-                      .map((h) => (
-                        <li key={h.id}>
-                          {h.actionTimestamp} — {h.actionTaken} → {h.actionResult}
-                        </li>
-                      ))}
-                  </ul>
-                ) : (
-                  <div className="text-[var(--hl-text-muted)]">
-                    No prior moderation actions executed for this comment (Demo).
-                  </div>
-                )}
               </div>
             </article>
           </div>

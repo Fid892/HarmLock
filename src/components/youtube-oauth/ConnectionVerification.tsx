@@ -68,14 +68,14 @@ export const ConnectionVerification: React.FC<ConnectionVerificationProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/35 bg-blue-500/10 px-3.5 py-2.5 text-xs">
-        <span className="inline-flex items-center gap-2 font-semibold text-blue-200">
-          <span className="rounded bg-blue-500/25 border border-blue-400/40 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-100">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl hl-pill-accent px-3.5 py-2.5 text-xs">
+        <span className="inline-flex items-center gap-2 font-semibold">
+          <span className="rounded bg-[var(--hl-surface)] border border-[var(--hl-accent-border)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
             Demo Simulation
           </span>
           Simulated Connection Verification Sequence
         </span>
-        <span className="font-mono-code text-[11px] text-blue-200 tabular-nums">
+        <span className="font-mono-code text-[11px] tabular-nums">
           {completedCount}/{VERIFICATION_SEQUENCE_STEPS.length} Steps Verified (Simulated)
         </span>
       </div>
@@ -140,10 +140,10 @@ export const ConnectionVerification: React.FC<ConnectionVerificationProps> = ({
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide shrink-0 ${
                   st === 'verified'
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    ? 'hl-pill-success'
                     : st === 'running'
-                    ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
-                    : 'bg-slate-500/15 text-slate-400 border border-slate-500/25'
+                    ? 'hl-pill-accent'
+                    : 'bg-[var(--hl-surface)] text-[var(--hl-text-muted)] border border-[var(--hl-border)]'
                 }`}
               >
                 {st === 'verified' ? 'Simulated OK' : st === 'running' ? 'Checking' : 'Pending'}
@@ -154,8 +154,8 @@ export const ConnectionVerification: React.FC<ConnectionVerificationProps> = ({
       </div>
 
       {allDone && (
-        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs text-emerald-200">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="rounded-xl hl-pill-success p-3.5 flex items-center gap-2.5 text-xs">
+          <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>
             Authorization Success (Demo Mode)! Redirecting directly to your Creator Dashboard...
           </span>

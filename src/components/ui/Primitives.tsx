@@ -12,17 +12,20 @@ export const DemoNoticeBanner: React.FC<{ compact?: boolean; customText?: string
 
   return (
     <div
-      className={`flex items-start gap-2.5 rounded-xl border border-blue-500/25 bg-blue-500/8 ${
-        compact ? 'px-3 py-2 text-xs' : 'px-4 py-2.5 text-xs'
+      className={`flex items-center gap-2.5 rounded-xl border border-[var(--hl-accent-border)] bg-[var(--hl-accent-bg)] ${
+        compact ? 'px-3.5 py-2 text-xs' : 'px-4 py-2.5 text-xs'
       } text-[var(--hl-text-secondary)]`}
     >
-      <Info className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+      <Info className="w-4 h-4 text-[var(--hl-accent-fg)] shrink-0" />
       <span className="leading-relaxed">
         {customText || (
           <>
-            <strong className="text-[var(--hl-text)] font-semibold">Demo Mode:</strong>{' '}
-            Displaying illustrative sample data and simulated AI/OAuth workflows. Live YouTube API monitoring and OAuth require configuring a backend via{' '}
-            <code className="font-mono-code text-[11px] text-blue-300">VITE_API_BASE_URL</code>.
+            <strong className="text-[var(--hl-text)] font-semibold">Demo Simulation:</strong>{' '}
+            Showing curated YouTube sample data and simulated AI/OAuth workflows. Configure{' '}
+            <code className="font-mono-code text-[11px] text-[var(--hl-accent-fg)]">
+              VITE_API_BASE_URL
+            </code>{' '}
+            to connect a live backend.
           </>
         )}
       </span>
@@ -43,13 +46,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   backAction,
   actions,
 }) => (
-  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between pb-4 border-b border-[var(--hl-border)]">
-    <div>
+  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-[var(--hl-border)]">
+    <div className="min-w-0">
       {backAction && (
         <button
           type="button"
           onClick={backAction.onClick}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 mb-1.5 cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline mb-1.5 cursor-pointer"
         >
           ← {backAction.label}
         </button>
@@ -57,7 +60,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--hl-text)]">
         {title}
       </h1>
-      <p className="text-sm text-[var(--hl-text-secondary)] mt-1 max-w-3xl">{description}</p>
+      <p className="text-sm text-[var(--hl-text-secondary)] mt-0.5 max-w-2xl">{description}</p>
     </div>
     {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
   </div>
@@ -92,8 +95,8 @@ export const Tabs: React.FC<{
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                 selected
-                  ? 'bg-blue-500/20 text-blue-300'
-                  : 'bg-[var(--hl-surface-muted)] text-[var(--hl-text-secondary)]'
+                  ? 'hl-pill-accent'
+                  : 'bg-[var(--hl-surface-muted)] text-[var(--hl-text-secondary)] border border-[var(--hl-border)]'
               }`}
             >
               {tab.count}
@@ -110,9 +113,9 @@ export const EmptyState: React.FC<{
   description: string;
   action?: React.ReactNode;
 }> = ({ title, description, action }) => (
-  <div className="relative overflow-hidden rounded-xl border border-dashed border-[var(--hl-border-strong)] bg-[var(--hl-surface)] px-6 py-10 text-center">
-    <div className="mx-auto max-w-[280px] mb-2">
-      <CyberBackground variant="empty" className="w-full h-32" />
+  <div className="relative overflow-hidden rounded-2xl border border-dashed border-[var(--hl-border-strong)] bg-[var(--hl-surface)] px-6 py-10 text-center">
+    <div className="mx-auto max-w-[260px] mb-2">
+      <CyberBackground variant="empty" className="w-full h-28" />
     </div>
     <h3 className="text-sm font-semibold text-[var(--hl-text)]">{title}</h3>
     <p className="mt-1 text-xs text-[var(--hl-text-secondary)] max-w-md mx-auto leading-relaxed">
@@ -127,9 +130,9 @@ export const ErrorState: React.FC<{
   description: string;
   action?: React.ReactNode;
 }> = ({ title, description, action }) => (
-  <div className="rounded-xl border border-red-500/35 bg-red-500/10 p-5">
+  <div className="rounded-xl border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] p-4 sm:p-5">
     <div className="flex items-start gap-3">
-      <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+      <AlertTriangle className="w-5 h-5 text-[var(--hl-danger-fg)] shrink-0 mt-0.5" />
       <div className="flex-1 min-w-0">
         <h3 className="text-sm font-semibold text-[var(--hl-text)]">{title}</h3>
         <p className="mt-1 text-xs text-[var(--hl-text-secondary)] leading-relaxed">{description}</p>
@@ -179,8 +182,8 @@ export const SearchInput: React.FC<{
 );
 
 export const SecurityAssurancePill: React.FC<{ text: string }> = ({ text }) => (
-  <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-[11px] font-medium text-violet-200">
-    <ShieldCheck className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+  <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3 py-1 text-[11px] font-medium text-indigo-100">
+    <ShieldCheck className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
     <span>{text}</span>
   </div>
 );

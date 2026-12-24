@@ -3,12 +3,16 @@ import React from 'react';
 interface BrandLogoProps {
   compact?: boolean;
   subtitle?: string;
+  tone?: 'dark' | 'adaptive';
 }
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   compact = false,
   subtitle = 'AI-Powered Cyberbullying Detection & Prevention',
+  tone = 'dark',
 }) => {
+  const titleClass = tone === 'adaptive' ? 'text-[var(--hl-text)]' : 'text-white';
+  const subClass = tone === 'adaptive' ? 'text-[var(--hl-text-secondary)]' : 'text-slate-400';
   return (
     <div className="inline-flex items-center gap-3 select-none">
       <div className="relative shrink-0">
@@ -41,8 +45,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       </div>
       {!compact && (
         <div className="flex flex-col leading-tight min-w-0">
-          <span className="text-[16px] font-bold tracking-tight text-white">HarmLock</span>
-          <span className="text-[10.5px] font-medium text-slate-400 leading-snug line-clamp-2 max-w-[170px]">
+          <span className={`text-[16px] font-bold tracking-tight ${titleClass}`}>HarmLock</span>
+          <span className={`text-[10.5px] font-medium leading-snug line-clamp-2 max-w-[170px] ${subClass}`}>
             {subtitle}
           </span>
         </div>

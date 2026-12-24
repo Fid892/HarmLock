@@ -19,7 +19,7 @@ export const INITIAL_USER_PROFILE: UserProfile = {
 };
 
 export const INITIAL_SETTINGS: AppSettings = {
-  theme: 'dark',
+  theme: 'light',
   emailAlerts: true,
   severeInstantAlerts: true,
   channelCommentAlerts: true,

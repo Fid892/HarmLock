@@ -12,14 +12,17 @@ import {
   LogOut,
   Menu,
   MessageSquareWarning,
+  Moon,
   Search,
   Settings,
   ShieldCheck,
+  Sun,
   User,
   X,
   Youtube,
 } from 'lucide-react';
 import { useHarmLock } from '../../context/HarmLockContext';
+import { isLiveBackendConfigured } from '../../services/apiClient';
 import type { NavRoute, ReportsTabFilter } from '../../types/harmlock';
 import { BrandLogo } from '../BrandLogo';
 import { SeverityBadge } from '../ui/Badges';
@@ -56,6 +59,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     markNotificationRead,
     profile,
     youtubeChannel,
+    settings,
+    setTheme,
     logout,
   } = useHarmLock();
 
@@ -72,6 +77,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     (n) => n.roleScope === 'both' || n.roleScope === userRole
   );
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
+  const isLive = isLiveBackendConfigured();
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -122,9 +128,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const renderSidebarInner = (collapsed: boolean, isMobile = false) => (
     <div className="flex flex-col h-full bg-[var(--hl-sidebar-bg)] text-[var(--hl-sidebar-text)]">
-      {/* Brand Header */}
+      {/* Compact Brand Header */}
       <div
-        className={`h-[70px] flex items-center border-b border-[var(--hl-sidebar-border)] px-4 shrink-0 ${
+        className={`h-[60px] flex items-center border-b border-[var(--hl-sidebar-border)] px-4 shrink-0 ${
           collapsed && !isMobile ? 'justify-center px-2' : 'justify-between'
         }`}
       >
@@ -137,7 +143,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             aria-label="Close navigation menu"
             className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-[var(--hl-sidebar-hover)] cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         ) : (
           <button
@@ -151,232 +157,228 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         )}
       </div>
 
-      {/* Role Mode Badge */}
-      {(!collapsed || isMobile) && (
-        <div className="px-3.5 pt-3 pb-1">
-          <div className="rounded-lg border border-[var(--hl-sidebar-border)] bg-[#0E172B] px-2.5 py-1.5 flex items-center justify-between text-[11px]">
-            <span className="text-slate-400 font-medium">Mode</span>
-            <span
-              className={`font-semibold inline-flex items-center gap-1 ${
-                userRole === 'creator' ? 'text-violet-300' : 'text-blue-300'
-              }`}
-            >
-              {userRole === 'creator' ? (
-                <>
-                  <Youtube className="w-3 h-3 text-red-400" />
-                  Creator
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-3 h-3 text-blue-400" />
-                  Normal User
-                </>
-              )}
-            </span>
-          </div>
+      {/* Navigation Sections */}
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        {/* Section 1: Workspace */}
+        <div className="space-y-1">
+          {(!collapsed || isMobile) && (
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              {userRole === 'creator' ? 'Creator Studio' : 'Monitoring'}
+            </div>
+          )}
+          {primaryItems.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              currentRoute === item.id ||
+              (item.id === 'dashboard' && currentRoute === 'latest-detected');
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigate(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                title={collapsed && !isMobile ? item.label : undefined}
+                style={isActive ? { background: 'var(--hl-sidebar-active)' } : undefined}
+                className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-white border border-indigo-400/30'
+                    : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
+                } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
+              >
+                <Icon
+                  className={`w-[17px] h-[17px] shrink-0 ${
+                    isActive ? 'text-blue-400' : 'text-slate-400'
+                  }`}
+                />
+                {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      {/* Navigation Links */}
-      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
-        {primaryItems.map((item) => {
-          const Icon = item.icon;
-          const isActive =
-            currentRoute === item.id ||
-            (item.id === 'dashboard' && currentRoute === 'latest-detected');
-          return (
+        {/* Section 2: Evidence & Reports */}
+        <div className="space-y-1">
+          {(!collapsed || isMobile) && (
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              Reports &amp; Alerts
+            </div>
+          )}
+
+          <div>
             <button
-              key={item.id}
               type="button"
-              onClick={() => navigate(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              title={collapsed && !isMobile ? item.label : undefined}
-              style={isActive ? { background: 'var(--hl-sidebar-active)' } : undefined}
-              className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
-                isActive
-                  ? 'text-white border border-blue-500/30'
+              onClick={() => {
+                if (collapsed && !isMobile) {
+                  handleReportsNav('all');
+                } else {
+                  setReportsExpanded((e) => !e);
+                  handleReportsNav('all');
+                }
+              }}
+              aria-expanded={reportsExpanded}
+              aria-current={currentRoute === 'reports' && reportsFilter === 'all' ? 'page' : undefined}
+              title={collapsed && !isMobile ? 'Reports' : undefined}
+              style={
+                currentRoute === 'reports'
+                  ? { background: 'var(--hl-sidebar-active)' }
+                  : undefined
+              }
+              className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+                currentRoute === 'reports'
+                  ? 'text-white border border-indigo-400/30'
                   : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
               } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
             >
-              <Icon
-                className={`w-[18px] h-[18px] shrink-0 ${
-                  isActive ? 'text-blue-400' : 'text-slate-400'
+              <FileText
+                className={`w-[17px] h-[17px] shrink-0 ${
+                  currentRoute === 'reports' ? 'text-blue-400' : 'text-slate-400'
                 }`}
               />
-              {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
+              {(!collapsed || isMobile) && (
+                <>
+                  <span className="flex-1 text-left truncate">Reports</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                      reportsExpanded ? 'rotate-0' : '-rotate-90'
+                    }`}
+                  />
+                </>
+              )}
             </button>
-          );
-        })}
 
-        {/* Reports Expandable Group (Drafts & Generated Reports) */}
-        <div className="pt-0.5">
+            {(!collapsed || isMobile) && reportsExpanded && (
+              <div className="mt-1 ml-4 pl-3 border-l border-[var(--hl-sidebar-border)] space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleReportsNav('drafts')}
+                  aria-current={
+                    currentRoute === 'reports' && reportsFilter === 'drafts' ? 'page' : undefined
+                  }
+                  className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                    currentRoute === 'reports' && reportsFilter === 'drafts'
+                      ? 'bg-indigo-500/20 text-blue-300'
+                      : 'text-slate-400 hover:text-white hover:bg-[var(--hl-sidebar-hover)]'
+                  }`}
+                >
+                  <FileEdit className="w-3.5 h-3.5 shrink-0" />
+                  <span>Drafts</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleReportsNav('generated')}
+                  aria-current={
+                    currentRoute === 'reports' && reportsFilter === 'generated' ? 'page' : undefined
+                  }
+                  className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                    currentRoute === 'reports' && reportsFilter === 'generated'
+                      ? 'bg-indigo-500/20 text-blue-300'
+                      : 'text-slate-400 hover:text-white hover:bg-[var(--hl-sidebar-hover)]'
+                  }`}
+                >
+                  <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Generated Reports</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            onClick={() => {
-              if (collapsed && !isMobile) {
-                handleReportsNav('all');
-              } else {
-                setReportsExpanded((e) => !e);
-                handleReportsNav('all');
-              }
-            }}
-            aria-expanded={reportsExpanded}
-            aria-current={currentRoute === 'reports' && reportsFilter === 'all' ? 'page' : undefined}
-            title={collapsed && !isMobile ? 'Reports' : undefined}
+            onClick={() => navigate('notifications')}
+            aria-current={currentRoute === 'notifications' ? 'page' : undefined}
+            title={collapsed && !isMobile ? 'Alerts & Notifications' : undefined}
             style={
-              currentRoute === 'reports'
+              currentRoute === 'notifications'
                 ? { background: 'var(--hl-sidebar-active)' }
                 : undefined
             }
-            className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
-              currentRoute === 'reports'
-                ? 'text-white border border-blue-500/30'
+            className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+              currentRoute === 'notifications'
+                ? 'text-white border border-indigo-400/30'
                 : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
             } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
           >
-            <FileText
-              className={`w-[18px] h-[18px] shrink-0 ${
-                currentRoute === 'reports' ? 'text-blue-400' : 'text-slate-400'
-              }`}
-            />
+            <span className="relative shrink-0">
+              <Bell
+                className={`w-[17px] h-[17px] ${
+                  currentRoute === 'notifications' ? 'text-blue-400' : 'text-slate-400'
+                }`}
+              />
+              {collapsed && !isMobile && unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500" />
+              )}
+            </span>
             {(!collapsed || isMobile) && (
               <>
-                <span className="flex-1 text-left truncate">Reports</span>
-                <ChevronDown
-                  className={`w-4 h-4 text-slate-400 transition-transform ${
-                    reportsExpanded ? 'rotate-0' : '-rotate-90'
-                  }`}
-                />
+                <span className="flex-1 text-left truncate">Alerts &amp; Notifications</span>
+                {unreadCount > 0 && (
+                  <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                    {unreadCount}
+                  </span>
+                )}
               </>
             )}
           </button>
-
-          {(!collapsed || isMobile) && reportsExpanded && (
-            <div className="mt-1 ml-5 pl-3 border-l border-[var(--hl-sidebar-border)] space-y-1">
-              <button
-                type="button"
-                onClick={() => handleReportsNav('drafts')}
-                aria-current={
-                  currentRoute === 'reports' && reportsFilter === 'drafts' ? 'page' : undefined
-                }
-                className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors ${
-                  currentRoute === 'reports' && reportsFilter === 'drafts'
-                    ? 'bg-blue-500/15 text-blue-300'
-                    : 'text-slate-400 hover:text-white hover:bg-[var(--hl-sidebar-hover)]'
-                }`}
-              >
-                <FileEdit className="w-3.5 h-3.5 shrink-0" />
-                <span>Drafts</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleReportsNav('generated')}
-                aria-current={
-                  currentRoute === 'reports' && reportsFilter === 'generated' ? 'page' : undefined
-                }
-                className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors ${
-                  currentRoute === 'reports' && reportsFilter === 'generated'
-                    ? 'bg-blue-500/15 text-blue-300'
-                    : 'text-slate-400 hover:text-white hover:bg-[var(--hl-sidebar-hover)]'
-                }`}
-              >
-                <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Generated Reports</span>
-              </button>
-            </div>
-          )}
         </div>
 
-        {/* Alerts & Notifications */}
-        <button
-          type="button"
-          onClick={() => navigate('notifications')}
-          aria-current={currentRoute === 'notifications' ? 'page' : undefined}
-          title={collapsed && !isMobile ? 'Alerts & Notifications' : undefined}
-          style={
-            currentRoute === 'notifications'
-              ? { background: 'var(--hl-sidebar-active)' }
-              : undefined
-          }
-          className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
-            currentRoute === 'notifications'
-              ? 'text-white border border-blue-500/30'
-              : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
-          } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
-        >
-          <span className="relative shrink-0">
-            <Bell
-              className={`w-[18px] h-[18px] ${
-                currentRoute === 'notifications' ? 'text-blue-400' : 'text-slate-400'
+        {/* Section 3: Account */}
+        <div className="space-y-1">
+          {(!collapsed || isMobile) && (
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              Configuration
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate(userRole === 'creator' ? 'channel-settings' : 'settings')}
+            aria-current={
+              currentRoute === 'settings' || currentRoute === 'channel-settings' ? 'page' : undefined
+            }
+            title={
+              collapsed && !isMobile
+                ? userRole === 'creator'
+                  ? 'Channel Settings'
+                  : 'Settings'
+                : undefined
+            }
+            style={
+              currentRoute === 'settings' || currentRoute === 'channel-settings'
+                ? { background: 'var(--hl-sidebar-active)' }
+                : undefined
+            }
+            className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+              currentRoute === 'settings' || currentRoute === 'channel-settings'
+                ? 'text-white border border-indigo-400/30'
+                : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
+            } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
+          >
+            <Settings
+              className={`w-[17px] h-[17px] shrink-0 ${
+                currentRoute === 'settings' || currentRoute === 'channel-settings'
+                  ? 'text-blue-400'
+                  : 'text-slate-400'
               }`}
             />
-            {collapsed && !isMobile && unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500" />
+            {(!collapsed || isMobile) && (
+              <span className="truncate">
+                {userRole === 'creator' ? 'Channel Settings' : 'Settings'}
+              </span>
             )}
-          </span>
-          {(!collapsed || isMobile) && (
-            <>
-              <span className="flex-1 text-left truncate">Alerts & Notifications</span>
-              {unreadCount > 0 && (
-                <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                  {unreadCount}
-                </span>
-              )}
-            </>
-          )}
-        </button>
-
-        {/* Settings / Channel Settings */}
-        <button
-          type="button"
-          onClick={() => navigate(userRole === 'creator' ? 'channel-settings' : 'settings')}
-          aria-current={
-            currentRoute === 'settings' || currentRoute === 'channel-settings' ? 'page' : undefined
-          }
-          title={
-            collapsed && !isMobile
-              ? userRole === 'creator'
-                ? 'Channel Settings'
-                : 'Settings'
-              : undefined
-          }
-          style={
-            currentRoute === 'settings' || currentRoute === 'channel-settings'
-              ? { background: 'var(--hl-sidebar-active)' }
-              : undefined
-          }
-          className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
-            currentRoute === 'settings' || currentRoute === 'channel-settings'
-              ? 'text-white border border-blue-500/30'
-              : 'text-[var(--hl-sidebar-text)] hover:bg-[var(--hl-sidebar-hover)] hover:text-white border border-transparent'
-          } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
-        >
-          <Settings
-            className={`w-[18px] h-[18px] shrink-0 ${
-              currentRoute === 'settings' || currentRoute === 'channel-settings'
-                ? 'text-blue-400'
-                : 'text-slate-400'
-            }`}
-          />
-          {(!collapsed || isMobile) && (
-            <span className="truncate">
-              {userRole === 'creator' ? 'Channel Settings' : 'Settings'}
-            </span>
-          )}
-        </button>
+          </button>
+        </div>
       </nav>
 
-      {/* Logout Button */}
+      {/* Compact Logout Footer */}
       <div className="p-3 border-t border-[var(--hl-sidebar-border)] shrink-0">
         <button
           type="button"
           onClick={logout}
           title={collapsed && !isMobile ? 'Logout' : undefined}
-          className={`w-full flex items-center gap-3 rounded-lg border border-[var(--hl-sidebar-border)] bg-[#0E172A] hover:bg-red-500/15 hover:border-red-500/35 hover:text-red-200 px-3 py-2.5 text-[13.5px] font-medium text-slate-300 transition-colors cursor-pointer ${
+          className={`w-full flex items-center gap-2.5 rounded-lg hover:bg-red-500/15 hover:text-red-200 px-3 py-2 text-[13px] font-medium text-slate-300 transition-colors cursor-pointer ${
             collapsed && !isMobile ? 'justify-center px-2' : ''
           }`}
         >
-          <LogOut className="w-[18px] h-[18px] shrink-0" />
+          <LogOut className="w-[17px] h-[17px] shrink-0" />
           {(!collapsed || isMobile) && <span>Logout</span>}
         </button>
       </div>
@@ -388,7 +390,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 border-r border-[var(--hl-sidebar-border)] sticky top-0 h-dvh transition-[width] duration-200 ${
-          sidebarCollapsed ? 'w-[74px]' : 'w-[252px]'
+          sidebarCollapsed ? 'w-[68px]' : 'w-[236px]'
         }`}
       >
         {renderSidebarInner(sidebarCollapsed)}
@@ -411,55 +413,78 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-[64px] border-b border-[var(--hl-border)] bg-[var(--hl-surface)]/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Clean, Slim Top Bar */}
+        <header className="sticky top-0 z-20 h-[60px] border-b border-[var(--hl-border)] bg-[var(--hl-surface)]/92 backdrop-blur-md px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={mobileNavOpen}
               aria-controls={drawerId}
-              className="lg:hidden rounded-lg border border-[var(--hl-border)] p-2 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+              className="lg:hidden rounded-lg border border-[var(--hl-border)] p-1.5 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] px-2.5 py-1 text-[11px] font-medium text-[var(--hl-text-secondary)]">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    userRole === 'creator' ? 'bg-violet-400' : 'bg-blue-400'
-                  }`}
-                />
-                {userRole === 'creator'
-                  ? `Creator Workspace${
-                      youtubeChannel.connectionState === 'connected'
-                        ? ` • ${youtubeChannel.channelName}`
-                        : ''
-                    }`
-                  : 'Normal User Workspace'}
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] px-3 py-1 text-xs font-medium text-[var(--hl-text-secondary)]">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  userRole === 'creator' ? 'bg-indigo-500' : 'bg-blue-500'
+                }`}
+              />
+              {userRole === 'creator'
+                ? `Creator${
+                    youtubeChannel.connectionState === 'connected'
+                      ? ` • ${youtubeChannel.channelName}`
+                      : ''
+                  }`
+                : 'Normal User'}
+            </span>
+
+            {!isLive && (
+              <span
+                title="Running in transparent Demo Mode with sample YouTube datasets"
+                className="hidden md:inline-flex items-center gap-1 rounded-full hl-pill-accent px-2.5 py-0.5 text-[11px] font-semibold"
+              >
+                <ShieldCheck className="w-3 h-3" />
+                Demo Mode
               </span>
-            </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {/* Quick Role Switcher Pill */}
+          <div className="flex items-center gap-2">
+            {/* Quick Role Switcher */}
             <button
               type="button"
               onClick={() => setUserRole(userRole === 'normal' ? 'creator' : 'normal')}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-medium text-[var(--hl-text)] cursor-pointer transition-colors"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-medium text-[var(--hl-text)] cursor-pointer transition-colors"
             >
               {userRole === 'normal' ? (
                 <>
-                  <Youtube className="w-3.5 h-3.5 text-red-400" />
-                  Switch to Creator View
+                  <Youtube className="w-3.5 h-3.5 text-red-500" />
+                  Creator View
                 </>
               ) : (
                 <>
-                  <User className="w-3.5 h-3.5 text-blue-400" />
-                  Switch to Normal User
+                  <User className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
+                  Normal User View
                 </>
+              )}
+            </button>
+
+            {/* Quick Light / Dark Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => setTheme(settings.theme === 'dark' ? 'light' : 'dark')}
+              aria-label={`Switch to ${settings.theme === 'dark' ? 'light' : 'dark'} mode`}
+              title={`Switch to ${settings.theme === 'dark' ? 'Light' : 'Dark'} theme`}
+              className="rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] p-2 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer transition-colors"
+            >
+              {settings.theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-indigo-600" />
               )}
             </button>
 
@@ -473,7 +498,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }}
                 aria-label={`Notifications (${unreadCount} unread)`}
                 aria-expanded={notifOpen}
-                className="relative rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] p-2 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+                className="relative rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] p-2 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer transition-colors"
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
@@ -495,7 +520,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         setNotifOpen(false);
                         navigate('notifications');
                       }}
-                      className="text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                      className="text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
                     >
                       View All →
                     </button>
@@ -511,7 +536,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           navigate(n.targetRoute);
                         }}
                         className={`w-full text-left px-4 py-3 hover:bg-[var(--hl-surface-hover)] cursor-pointer transition-colors ${
-                          !n.read ? 'bg-blue-500/5' : ''
+                          !n.read ? 'bg-[var(--hl-accent-bg)]/50' : ''
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -543,12 +568,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }}
                 aria-expanded={profileOpen}
                 aria-label="Account menu"
-                className="flex items-center gap-2 rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-2 py-1.5 cursor-pointer"
+                className="flex items-center gap-2 rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-2 py-1.5 cursor-pointer transition-colors"
               >
-                <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-500 to-violet-600 text-white text-xs font-bold flex items-center justify-center">
+                <div className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white text-[11px] font-bold flex items-center justify-center">
                   {profile.avatarInitials}
                 </div>
-                <span className="hidden sm:inline text-xs font-medium text-[var(--hl-text)] max-w-[120px] truncate">
+                <span className="hidden sm:inline text-xs font-medium text-[var(--hl-text)] max-w-[115px] truncate">
                   {profile.name}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--hl-text-muted)]" />
@@ -574,12 +599,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   >
                     {userRole === 'normal' ? (
                       <>
-                        <Youtube className="w-3.5 h-3.5 text-red-400" />
+                        <Youtube className="w-3.5 h-3.5 text-red-500" />
                         Switch to Creator Dashboard
                       </>
                     ) : (
                       <>
-                        <User className="w-3.5 h-3.5 text-blue-400" />
+                        <User className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
                         Switch to Normal User
                       </>
                     )}
@@ -592,7 +617,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     }}
                     className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer flex items-center gap-2"
                   >
-                    <Settings className="w-3.5 h-3.5 text-slate-400" />
+                    <Settings className="w-3.5 h-3.5 text-[var(--hl-text-muted)]" />
                     {userRole === 'creator' ? 'Channel Settings' : 'Settings'}
                   </button>
                   <button
@@ -601,7 +626,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       setProfileOpen(false);
                       logout();
                     }}
-                    className="w-full text-left rounded-lg px-3 py-2 text-xs text-red-300 hover:bg-red-500/15 cursor-pointer flex items-center gap-2"
+                    className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer flex items-center gap-2"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Logout
@@ -613,7 +638,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </header>
 
         {/* Main Content Area */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
           {children}
         </main>
       </div>

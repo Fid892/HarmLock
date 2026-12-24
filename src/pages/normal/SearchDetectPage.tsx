@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { SeverityBadge } from '../../components/ui/Badges';
 import {
-  DemoNoticeBanner,
   EmptyState,
   ErrorState,
   LoadingSkeleton,
@@ -20,7 +19,14 @@ import {
 } from '../../components/ui/Primitives';
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
-import type { MonitoringMode } from '../../types/harmlock';
+import type { MonitoringMode, SeverityLevel } from '../../types/harmlock';
+
+const SEVERITY_ORDER: Record<SeverityLevel, number> = {
+  Severe: 4,
+  Moderate: 3,
+  Low: 2,
+  Neither: 1,
+};
 
 export const SearchDetectPage: React.FC = () => {
   const { videos, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
@@ -46,33 +52,43 @@ export const SearchDetectPage: React.FC = () => {
 
   const publicVideos = useMemo(() => videos.filter((v) => !v.isOwnChannel), [videos]);
 
+  // Display most serious & relevant cyberbullying videos first
   const filteredResults = useMemo(() => {
     if (!hasSearched) return [];
     const p = appliedFilter.personName.trim().toLowerCase();
     const ch = appliedFilter.channelName.trim().toLowerCase();
     const kw = appliedFilter.keyword.trim().toLowerCase();
 
-    return publicVideos.filter((v) => {
-      const personMatch =
-        !p ||
-        v.persons.some((x) => x.toLowerCase().includes(p)) ||
-        v.title.toLowerCase().includes(p);
-      const channelMatch =
-        !ch ||
-        v.channelName.toLowerCase().includes(ch) ||
-        v.channelHandle.toLowerCase().includes(ch);
-      const kwMatch =
-        !kw ||
-        v.title.toLowerCase().includes(kw) ||
-        v.keywords.some((k) => k.toLowerCase().includes(kw));
+    return publicVideos
+      .filter((v) => {
+        const personMatch =
+          !p ||
+          v.persons.some((x) => x.toLowerCase().includes(p)) ||
+          v.title.toLowerCase().includes(p);
+        const channelMatch =
+          !ch ||
+          v.channelName.toLowerCase().includes(ch) ||
+          v.channelHandle.toLowerCase().includes(ch);
+        const kwMatch =
+          !kw ||
+          v.title.toLowerCase().includes(kw) ||
+          v.keywords.some((k) => k.toLowerCase().includes(kw));
 
-      const dateMatch =
-        appliedFilter.monitoringMode === 'daily' ||
-        !appliedFilter.fromDate ||
-        v.publishedIso >= appliedFilter.fromDate;
+        const dateMatch =
+          appliedFilter.monitoringMode === 'daily' ||
+          !appliedFilter.fromDate ||
+          v.publishedIso >= appliedFilter.fromDate;
 
-      return personMatch && channelMatch && kwMatch && dateMatch;
-    });
+        return personMatch && channelMatch && kwMatch && dateMatch;
+      })
+      .sort((a, b) => {
+        const sevDiff = SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity];
+        if (sevDiff !== 0) return sevDiff;
+        if (a.priorityRankOrder !== b.priorityRankOrder) {
+          return a.priorityRankOrder - b.priorityRankOrder;
+        }
+        return b.harmfulComments - a.harmfulComments;
+      });
   }, [appliedFilter, hasSearched, publicVideos]);
 
   const handleSearch = (e: React.FormEvent) => {
@@ -98,7 +114,7 @@ export const SearchDetectPage: React.FC = () => {
       });
       setHasSearched(true);
       setLoading(false);
-    }, 320);
+    }, 280);
   };
 
   const handleReset = () => {
@@ -121,15 +137,13 @@ export const SearchDetectPage: React.FC = () => {
     <div className="space-y-6 hl-animate-in">
       <PageHeader
         title="Search & Detect"
-        description="Search public YouTube videos by person name, channel name, or issue/keyword to screen comments and collect evidence."
+        description="Search public YouTube videos by person, channel, or keyword — sorted with the most serious detections first."
       />
 
-      <DemoNoticeBanner compact />
-
-      {/* Search Form Card (Matches Sketch 4) */}
+      {/* Search Form */}
       <section className="hl-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-[var(--hl-text)]">
+          <h2 className="text-sm font-bold text-[var(--hl-text)]">
             Search for a Person / Issue / Keyword
           </h2>
           <button
@@ -219,8 +233,8 @@ export const SearchDetectPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-1 border-t border-[var(--hl-border)]">
-            <div className="flex flex-wrap items-center gap-4 text-xs pt-2 lg:pt-0">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-3 border-t border-[var(--hl-border)]">
+            <div className="flex flex-wrap items-center gap-4 text-xs">
               <span className="font-semibold text-[var(--hl-text)]">Monitoring Period:</span>
               <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--hl-text)]">
                 <input
@@ -228,7 +242,7 @@ export const SearchDetectPage: React.FC = () => {
                   name="sd-monitoring-mode"
                   checked={monitoringMode === 'from-date'}
                   onChange={() => setMonitoringMode('from-date')}
-                  className="accent-blue-500"
+                  className="accent-indigo-600"
                 />
                 From a specific date
               </label>
@@ -238,7 +252,7 @@ export const SearchDetectPage: React.FC = () => {
                   name="sd-monitoring-mode"
                   checked={monitoringMode === 'daily'}
                   onChange={() => setMonitoringMode('daily')}
-                  className="accent-blue-500"
+                  className="accent-indigo-600"
                 />
                 Daily (New content only)
               </label>
@@ -270,7 +284,7 @@ export const SearchDetectPage: React.FC = () => {
                       fromDate,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/12 hover:bg-violet-500/20 px-3.5 py-2 text-xs font-semibold text-violet-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-violet hover:opacity-90 px-3.5 py-2 text-xs font-semibold cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   Save &amp; Monitor
@@ -287,7 +301,7 @@ export const SearchDetectPage: React.FC = () => {
           </div>
 
           {validationError && (
-            <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+            <p className="text-xs text-[var(--hl-danger-fg)] flex items-center gap-1.5" role="alert">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               {validationError}
             </p>
@@ -295,7 +309,7 @@ export const SearchDetectPage: React.FC = () => {
         </form>
       </section>
 
-      {/* Search Results Card */}
+      {/* Search Results */}
       <section className="hl-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[var(--hl-text)]">Search Results</h2>
@@ -359,19 +373,20 @@ export const SearchDetectPage: React.FC = () => {
                       {vid.title}
                     </h3>
                     <div className="text-xs text-[var(--hl-text-secondary)]">
-                      Channel: <span className="text-[var(--hl-text)] font-medium">{vid.channelName}</span>
+                      Channel:{' '}
+                      <span className="text-[var(--hl-text)] font-medium">{vid.channelName}</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
                       <a
                         href={vid.youtubeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 font-medium"
+                        className="inline-flex items-center gap-1 text-[var(--hl-danger-fg)] hover:underline font-medium"
                       >
                         Original YouTube Link
                         <ExternalLink className="w-3 h-3" />
                       </a>
-                      <span>|</span>
+                      <span>•</span>
                       <span>
                         Published: {vid.publishedAt} ({vid.publishedRelative})
                       </span>
@@ -389,7 +404,7 @@ export const SearchDetectPage: React.FC = () => {
                     </div>
                     <div className="text-[var(--hl-text-secondary)]">
                       Harmful:{' '}
-                      <strong className="text-red-300">
+                      <strong className="text-[var(--hl-severe-fg)]">
                         {vid.harmfulComments.toLocaleString()}
                       </strong>
                     </div>
@@ -400,9 +415,9 @@ export const SearchDetectPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openEvidenceModalForVideo(vid)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors"
                   >
-                    <FileText className="w-3.5 h-3.5 text-blue-400" />
+                    <FileText className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
                     Collect Evidence
                   </button>
 
