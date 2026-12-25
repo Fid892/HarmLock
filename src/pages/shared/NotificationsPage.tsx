@@ -68,13 +68,13 @@ export const NotificationsPage: React.FC = () => {
               onClick={markAllNotificationsRead}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3 py-2 text-xs font-medium text-[var(--hl-text)] cursor-pointer"
             >
-              <CheckCheck className="w-3.5 h-3.5 text-blue-400" />
+              <CheckCheck className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
               Mark All Read
             </button>
             <button
               type="button"
               onClick={clearNotifications}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-red-500/10 px-3 py-2 text-xs font-medium text-[var(--hl-text-secondary)] hover:text-red-300 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-danger-fg)] cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Clear All
@@ -118,11 +118,11 @@ export const NotificationsPage: React.FC = () => {
               <div
                 key={item.id}
                 className={`hl-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                  !item.read ? 'border-blue-500/40 bg-blue-500/5' : ''
+                  !item.read ? 'border-[var(--hl-accent-border)] bg-[var(--hl-accent-bg)]/45' : ''
                 }`}
               >
                 <div className="flex items-start gap-3.5 min-w-0">
-                  <div className="w-9 h-9 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] flex items-center justify-center shrink-0 text-blue-400">
+                  <div className="w-9 h-9 rounded-lg hl-pill-accent flex items-center justify-center shrink-0">
                     <Icon className="w-4 h-4" />
                   </div>
                   <div className="min-w-0 space-y-1">

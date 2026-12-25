@@ -71,7 +71,7 @@ export const ChannelSettingsPage: React.FC = () => {
             YouTube Account &amp; Connection Management
           </div>
           <div className="flex items-center gap-2">
-            <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-200">
+            <span className="rounded-full hl-pill-violet px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
               Demo Mode
             </span>
             <StatusBadge status={statusLabel} />
@@ -135,7 +135,7 @@ export const ChannelSettingsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setDisconnectOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 px-3 py-1.5 font-medium text-red-300 hover:bg-red-500/15 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-danger hover:opacity-90 px-3 py-1.5 font-medium cursor-pointer"
                 >
                   <Unlink className="w-3.5 h-3.5" />
                   Disconnect Channel
@@ -170,13 +170,13 @@ export const ChannelSettingsPage: React.FC = () => {
             <Sparkles className="w-4 h-4 text-violet-400" />
             Severity Threshold Configuration
           </div>
-          <span className="inline-flex items-center rounded-full border border-violet-500/40 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-200">
+          <span className="inline-flex items-center rounded-full hl-pill-violet px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
             Demo Thresholds Only
           </span>
         </div>
 
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-start gap-2.5 text-[11px] text-amber-100/90 leading-relaxed">
-          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+        <div className="rounded-xl hl-pill-warning p-3.5 flex items-start gap-2.5 text-[11px] leading-relaxed">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
             <strong>Illustrative Prototype Thresholds:</strong> These confidence cutoffs are sample demo values for frontend simulation—not final production ML thresholds. Actual deployment thresholds must be established through validation, precision, recall, F1-score, and probability calibration on the trained model.
           </div>
@@ -205,7 +205,14 @@ export const ChannelSettingsPage: React.FC = () => {
               <label htmlFor="severe-threshold" className="font-semibold text-[var(--hl-text)]">
                 Severe Confidence Threshold (Demo)
               </label>
-              <span className="rounded bg-red-500/15 border border-red-500/35 px-2 py-0.5 font-bold text-red-300 tabular-nums">
+              <span
+                style={{
+                  color: 'var(--hl-severe-fg)',
+                  backgroundColor: 'var(--hl-severe-bg)',
+                  borderColor: 'var(--hl-severe-border)',
+                }}
+                className="rounded border px-2 py-0.5 font-bold tabular-nums"
+              >
                 ≥ {settings.severeConfidenceThreshold}%
               </span>
             </div>
@@ -230,7 +237,14 @@ export const ChannelSettingsPage: React.FC = () => {
               <label htmlFor="moderate-threshold" className="font-semibold text-[var(--hl-text)]">
                 Moderate Confidence Threshold (Demo)
               </label>
-              <span className="rounded bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 font-bold text-amber-300 tabular-nums">
+              <span
+                style={{
+                  color: 'var(--hl-moderate-fg)',
+                  backgroundColor: 'var(--hl-moderate-bg)',
+                  borderColor: 'var(--hl-moderate-border)',
+                }}
+                className="rounded border px-2 py-0.5 font-bold tabular-nums"
+              >
                 ≥ {settings.moderateConfidenceThreshold}%
               </span>
             </div>
@@ -277,7 +291,7 @@ export const ChannelSettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('videos-comments')}
-            className="text-xs font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+            className="text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
           >
             View Effect in Videos &amp; Comments →
           </button>
@@ -364,7 +378,7 @@ export const ChannelSettingsPage: React.FC = () => {
         <button
           type="button"
           onClick={logout}
-          className="inline-flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-4 py-2 text-xs font-semibold text-red-200 cursor-pointer"
+          className="inline-flex items-center gap-2 rounded-lg hl-pill-danger hover:opacity-90 px-4 py-2 text-xs font-semibold cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
           Logout

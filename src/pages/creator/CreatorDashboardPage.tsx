@@ -10,9 +10,8 @@ import {
   ShieldAlert,
   Youtube,
 } from 'lucide-react';
-import { CyberBackground } from '../../components/graphics/CyberBackground';
 import { SeverityBadge, StatusBadge } from '../../components/ui/Badges';
-import { DemoNoticeBanner, ErrorState } from '../../components/ui/Primitives';
+import { ErrorState, PageHeader } from '../../components/ui/Primitives';
 import { useHarmLock } from '../../context/HarmLockContext';
 
 export const CreatorDashboardPage: React.FC = () => {
@@ -36,6 +35,7 @@ export const CreatorDashboardPage: React.FC = () => {
   const severeCount = ownComments.filter((c) => c.severity === 'Severe').length;
   const moderateCount = ownComments.filter((c) => c.severity === 'Moderate').length;
   const lowCount = ownComments.filter((c) => c.severity === 'Low').length;
+  const neitherCount = ownComments.filter((c) => c.severity === 'Neither').length;
   const pendingModeration = ownComments.filter(
     (c) => c.severity !== 'Neither' && c.moderationState === 'Pending'
   );
@@ -62,44 +62,18 @@ export const CreatorDashboardPage: React.FC = () => {
       : 'Disconnected';
 
   return (
-    <div className="space-y-5 hl-animate-in">
-      <DemoNoticeBanner compact />
-
-      {/* Compact Connected YouTube Channel Profile & Status */}
-      <section className="relative overflow-hidden hl-card p-5 sm:p-6">
-        <CyberBackground variant="panel" className="absolute inset-0 w-full h-full opacity-55" />
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-500 to-violet-600 text-white font-bold text-lg flex items-center justify-center shrink-0 border border-white/20 shadow-lg">
-              {channelHealthy ? youtubeChannel.avatarInitials : <Youtube className="w-6 h-6" />}
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="text-xl sm:text-2xl font-bold text-[var(--hl-text)]">
-                  {youtubeChannel.connectionState === 'disconnected'
-                    ? 'No YouTube Channel Connected'
-                    : youtubeChannel.channelName}
-                </h1>
-                <StatusBadge status={statusText} />
-                <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-200">
-                  Demo Mode
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-[var(--hl-text-secondary)] mt-0.5">
-                {youtubeChannel.connectionState === 'disconnected'
-                  ? 'Authorize your YouTube channel via Google to analyse comments and use moderation controls.'
-                  : `${youtubeChannel.handle} • ${youtubeChannel.subscribers} subscribers • Google Account: ${youtubeChannel.ownerEmail} • Last synced: ${youtubeChannel.lastSyncedAt}`}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+    <div className="space-y-6 hl-animate-in">
+      <PageHeader
+        title="Creator Dashboard"
+        description="Monitor comments across your connected YouTube channel, inspect AI severity classifications, and review moderation actions."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={syncYouTubeChannel}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-blue-400" />
+              <RefreshCw className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
               Sync Comments
             </button>
             <button
@@ -110,7 +84,39 @@ export const CreatorDashboardPage: React.FC = () => {
               {channelHealthy ? 'Channel Settings' : 'Connect with Google'}
             </button>
           </div>
+        }
+      />
+
+      {/* Connected YouTube Channel Profile Strip */}
+      <section className="hl-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-bold text-base flex items-center justify-center shrink-0 shadow-sm">
+            {channelHealthy ? youtubeChannel.avatarInitials : <Youtube className="w-5 h-5" />}
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base sm:text-lg font-bold text-[var(--hl-text)]">
+                {youtubeChannel.connectionState === 'disconnected'
+                  ? 'No YouTube Channel Connected'
+                  : youtubeChannel.channelName}
+              </h2>
+              <StatusBadge status={statusText} />
+            </div>
+            <p className="text-xs text-[var(--hl-text-secondary)] mt-0.5">
+              {youtubeChannel.connectionState === 'disconnected'
+                ? 'Authorize your YouTube channel via Google to analyse comments and use moderation controls.'
+                : `${youtubeChannel.handle} • ${youtubeChannel.subscribers} subscribers • ${youtubeChannel.ownerEmail} • Last synced: ${youtubeChannel.lastSyncedAt}`}
+            </p>
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => navigate('channel-monitoring')}
+          className="text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer shrink-0 self-start lg:self-center"
+        >
+          Manage Channel Connection →
+        </button>
       </section>
 
       {!channelHealthy && (
@@ -132,44 +138,44 @@ export const CreatorDashboardPage: React.FC = () => {
         />
       )}
 
-      {/* Creator KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* Balanced 4-Column Creator KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="hl-card p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--hl-text-secondary)]">
-            <span>Total Comments Analysed</span>
-            <MessageSquare className="w-4 h-4 text-blue-400" />
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--hl-text-secondary)]">
+            <span>Comments Analysed</span>
+            <MessageSquare className="w-4 h-4 text-[var(--hl-accent-fg)]" />
           </div>
-          <div className="text-2xl font-bold text-[var(--hl-text)] mt-2 tabular-nums">
+          <div className="text-2xl font-bold text-[var(--hl-text)] mt-1.5 tabular-nums">
             {totalAnalysed.toLocaleString()}
           </div>
-          <div className="text-[11px] text-[var(--hl-text-muted)] mt-1">
-            Across {ownVideos.length} channel videos (Sample)
+          <div className="text-[11px] text-[var(--hl-text-muted)] mt-0.5">
+            Across {ownVideos.length} channel videos
           </div>
         </div>
 
         <div className="hl-card p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--hl-text-secondary)]">
-            <span>Harmful Comments Detected</span>
-            <ShieldAlert className="w-4 h-4 text-red-400" />
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--hl-text-secondary)]">
+            <span>Harmful Detected</span>
+            <ShieldAlert className="w-4 h-4 text-[var(--hl-severe-fg)]" />
           </div>
-          <div className="text-2xl font-bold text-red-300 mt-2 tabular-nums">
+          <div className="text-2xl font-bold text-[var(--hl-severe-fg)] mt-1.5 tabular-nums">
             {harmfulDetected}
           </div>
-          <div className="text-[11px] text-[var(--hl-text-muted)] mt-1">
-            Flagged for creator review
+          <div className="text-[11px] text-[var(--hl-text-muted)] mt-0.5">
+            Flagged across Severe/Moderate/Low
           </div>
         </div>
 
         <div className="hl-card p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--hl-text-secondary)]">
-            <span>Pending Moderation</span>
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--hl-text-secondary)]">
+            <span>Pending Review</span>
+            <AlertTriangle className="w-4 h-4 text-[var(--hl-moderate-fg)]" />
           </div>
-          <div className="text-2xl font-bold text-amber-300 mt-2 tabular-nums">
+          <div className="text-2xl font-bold text-[var(--hl-moderate-fg)] mt-1.5 tabular-nums">
             {pendingModeration.length}
           </div>
-          <div className="text-[11px] text-[var(--hl-text-muted)] mt-1">
-            Awaiting creator confirmation
+          <div className="text-[11px] text-[var(--hl-text-muted)] mt-0.5">
+            Awaiting creator decision
           </div>
         </div>
 
@@ -178,23 +184,23 @@ export const CreatorDashboardPage: React.FC = () => {
           onClick={() => navigate('channel-settings')}
           className="text-left hl-card-interactive p-4 cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--hl-text-secondary)]">
-            <span>Channel Settings</span>
-            <Settings className="w-4 h-4 text-violet-400" />
+          <div className="flex items-center justify-between text-xs font-medium text-[var(--hl-text-secondary)]">
+            <span>Moderation Scope</span>
+            <Settings className="w-4 h-4 text-[var(--hl-violet-fg)]" />
           </div>
-          <div className="text-sm font-bold text-[var(--hl-text)] mt-2.5 flex items-center gap-1.5">
-            {youtubeChannel.hasModerationWriteScope ? 'Read + Moderation Scope' : 'Read-Only Scope'}
+          <div className="text-sm font-bold text-[var(--hl-text)] mt-2">
+            {youtubeChannel.hasModerationWriteScope ? 'Read + Moderation' : 'Read-Only Mode'}
           </div>
-          <div className="text-[11px] text-blue-400 mt-1.5 font-medium">
-            Configure OAuth &amp; auto-scan →
+          <div className="text-[11px] text-[var(--hl-accent-fg)] mt-1 font-medium">
+            Configure thresholds →
           </div>
         </button>
       </div>
 
-      {/* Severe / Moderate / Low Filter Shortcuts */}
+      {/* Severity Filter Shortcuts (Soft Red / Warm Orange / Soft Yellow / Soft Green) */}
       <section className="hl-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs font-semibold text-[var(--hl-text)]">
-          <Filter className="w-4 h-4 text-blue-400" />
+          <Filter className="w-4 h-4 text-[var(--hl-accent-fg)]" />
           Filter Channel Comments by Severity:
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -204,7 +210,12 @@ export const CreatorDashboardPage: React.FC = () => {
               setCreatorSeverityPreset('Severe');
               navigate('videos-comments');
             }}
-            className="rounded-full border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 px-3.5 py-1.5 text-xs font-semibold text-red-200 cursor-pointer"
+            style={{
+              color: 'var(--hl-severe-fg)',
+              backgroundColor: 'var(--hl-severe-bg)',
+              borderColor: 'var(--hl-severe-border)',
+            }}
+            className="rounded-full border px-3.5 py-1 text-xs font-semibold cursor-pointer hover:opacity-85 transition-opacity"
           >
             Severe ({severeCount})
           </button>
@@ -214,7 +225,12 @@ export const CreatorDashboardPage: React.FC = () => {
               setCreatorSeverityPreset('Moderate');
               navigate('videos-comments');
             }}
-            className="rounded-full border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3.5 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
+            style={{
+              color: 'var(--hl-moderate-fg)',
+              backgroundColor: 'var(--hl-moderate-bg)',
+              borderColor: 'var(--hl-moderate-border)',
+            }}
+            className="rounded-full border px-3.5 py-1 text-xs font-semibold cursor-pointer hover:opacity-85 transition-opacity"
           >
             Moderate ({moderateCount})
           </button>
@@ -224,17 +240,36 @@ export const CreatorDashboardPage: React.FC = () => {
               setCreatorSeverityPreset('Low');
               navigate('videos-comments');
             }}
-            className="rounded-full border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 cursor-pointer"
+            style={{
+              color: 'var(--hl-low-fg)',
+              backgroundColor: 'var(--hl-low-bg)',
+              borderColor: 'var(--hl-low-border)',
+            }}
+            className="rounded-full border px-3.5 py-1 text-xs font-semibold cursor-pointer hover:opacity-85 transition-opacity"
           >
             Low ({lowCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatorSeverityPreset('Neither');
+              navigate('videos-comments');
+            }}
+            style={{
+              color: 'var(--hl-neither-fg)',
+              backgroundColor: 'var(--hl-neither-bg)',
+              borderColor: 'var(--hl-neither-border)',
+            }}
+            className="rounded-full border px-3.5 py-1 text-xs font-semibold cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            Neither ({neitherCount})
           </button>
         </div>
       </section>
 
-      {/* Main Lower Grid: Latest Analysed Comments + Recent Alerts & Moderation Queue */}
+      {/* Main Grid: Latest Analysed Comments + Alerts & Moderation Queue */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Latest Analysed Comments */}
-        <section className="xl:col-span-7 hl-card p-5 space-y-4">
+        <section className="xl:col-span-7 hl-card p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[var(--hl-text)]">
               Latest Analysed Comments
@@ -242,21 +277,18 @@ export const CreatorDashboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('videos-comments')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
             >
               Videos &amp; Comments
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="space-y-3">
+          <div className="divide-y divide-[var(--hl-border)]">
             {ownComments.slice(0, 4).map((cmt) => {
               const parentVideo = ownVideos.find((v) => v.id === cmt.videoId);
               return (
-                <div
-                  key={cmt.id}
-                  className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3.5 space-y-2"
-                >
+                <div key={cmt.id} className="py-3.5 first:pt-1 last:pb-1 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs">
                       <span className="font-semibold text-[var(--hl-text)]">{cmt.authorName}</span>{' '}
@@ -268,19 +300,19 @@ export const CreatorDashboardPage: React.FC = () => {
                       <StatusBadge status={cmt.moderationState} />
                     </div>
                   </div>
-                  <p className="text-xs text-[var(--hl-text)] leading-relaxed">
+                  <p className="text-xs sm:text-[13px] text-[var(--hl-text)] leading-relaxed">
                     &ldquo;{cmt.commentText}&rdquo;
                   </p>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                    <span className="text-blue-300 font-medium">
-                      {cmt.classification} • On: {cmt.videoTitle}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[var(--hl-accent-fg)] font-medium">
+                      {cmt.classification} • {cmt.videoTitle}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       {parentVideo && cmt.severity !== 'Neither' && (
                         <button
                           type="button"
                           onClick={() => openEvidenceModalForVideo(parentVideo)}
-                          className="text-blue-400 hover:text-blue-300 font-medium cursor-pointer"
+                          className="text-[var(--hl-accent-fg)] hover:underline font-medium cursor-pointer"
                         >
                           Collect Evidence
                         </button>
@@ -288,7 +320,7 @@ export const CreatorDashboardPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => navigate('videos-comments')}
-                        className="rounded-md border border-[var(--hl-border-strong)] px-2.5 py-1 text-[11px] font-semibold text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                        className="rounded-md border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] px-2.5 py-1 text-[11px] font-semibold text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
                       >
                         Review
                       </button>
@@ -300,27 +332,27 @@ export const CreatorDashboardPage: React.FC = () => {
           </div>
         </section>
 
-        {/* Right Column: Recent Alerts + Recommended Moderation Queue */}
         <div className="xl:col-span-5 space-y-5">
-          <section className="hl-card p-5 space-y-3.5">
+          {/* Recent Channel Alerts */}
+          <section className="hl-card p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-[var(--hl-text)]">Recent Channel Alerts</h2>
               <button
                 type="button"
                 onClick={() => navigate('notifications')}
-                className="text-xs font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+                className="text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
               >
                 View All →
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="divide-y divide-[var(--hl-border)]">
               {creatorAlerts.map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   onClick={() => navigate(a.targetRoute)}
-                  className="w-full text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)] p-3 flex items-start justify-between gap-3 cursor-pointer"
+                  className="w-full text-left py-3 first:pt-1 last:pb-1 hover:bg-[var(--hl-surface-hover)]/60 rounded-lg px-2 -mx-2 flex items-start justify-between gap-3 cursor-pointer transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--hl-text)]">{a.title}</div>
@@ -334,12 +366,13 @@ export const CreatorDashboardPage: React.FC = () => {
             </div>
           </section>
 
-          <section className="hl-card p-5 space-y-3.5">
+          {/* Moderation Queue */}
+          <section className="hl-card p-5 space-y-3">
             <h2 className="text-base font-bold text-[var(--hl-text)]">
               Comment Review &amp; Moderation
             </h2>
             {pendingModeration.length === 0 ? (
-              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 flex items-center gap-2.5 text-xs text-emerald-200">
+              <div className="rounded-xl hl-pill-success p-4 flex items-center gap-2.5 text-xs">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 All flagged channel comments have been reviewed.
               </div>
@@ -360,14 +393,14 @@ export const CreatorDashboardPage: React.FC = () => {
                       &ldquo;{item.commentText}&rdquo;
                     </p>
                     <div className="flex items-center justify-between gap-2 pt-1">
-                      <span className="text-[11px] text-amber-300 font-medium">
+                      <span className="text-[11px] text-[var(--hl-warning-fg)] font-medium">
                         Suggested: {item.recommendedAction}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => moderateComment(item.id, 'hold')}
-                          className="rounded-md border border-[var(--hl-border-strong)] px-2.5 py-1 text-[11px] font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                          className="rounded-md border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
                         >
                           Hold
                         </button>

@@ -136,13 +136,13 @@ export const AuthExperience: React.FC = () => {
                   AI Comment Screening & Evidence Vault
                 </div>
                 <div className="mt-3 w-full grid grid-cols-3 gap-2 text-[10px]">
-                  <div className="rounded-md bg-red-500/12 border border-red-500/30 py-1 text-red-300 font-semibold">
+                  <div className="rounded-md bg-red-500/15 border border-red-400/35 py-1 text-red-200 font-semibold">
                     Severe
                   </div>
-                  <div className="rounded-md bg-amber-500/12 border border-amber-500/30 py-1 text-amber-300 font-semibold">
+                  <div className="rounded-md bg-orange-500/15 border border-orange-400/35 py-1 text-orange-200 font-semibold">
                     Moderate
                   </div>
-                  <div className="rounded-md bg-emerald-500/12 border border-emerald-500/30 py-1 text-emerald-300 font-semibold">
+                  <div className="rounded-md bg-yellow-500/15 border border-yellow-400/35 py-1 text-yellow-200 font-semibold">
                     Low
                   </div>
                 </div>
@@ -183,13 +183,13 @@ export const AuthExperience: React.FC = () => {
 
         {/* Right Login Form Column */}
         <section className="lg:col-span-6 flex flex-col justify-center p-6 sm:p-10 lg:p-14 hl-cyber-grid relative">
-          <div className="max-w-md w-full mx-auto space-y-5 hl-animate-in">
+          <div className="max-w-md w-full mx-auto hl-card p-6 sm:p-8 space-y-5 hl-animate-in">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)]">
-                <ShieldCheck className="w-4 h-4 text-blue-400" />
+              <span className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)]">
+                <ShieldCheck className="w-4 h-4 text-[var(--hl-accent-fg)]" />
                 HarmLock Access Portal
               </span>
-              <span className="text-[11px] font-medium text-blue-300 bg-blue-500/10 border border-blue-500/25 rounded-full px-2.5 py-0.5">
+              <span className="text-[11px] font-semibold hl-pill-accent rounded-full px-2.5 py-0.5">
                 Demo Ready
               </span>
             </div>
@@ -272,7 +272,7 @@ export const AuthExperience: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setAuthScreen('forgot-password')}
-                  className="font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                  className="font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
                 >
                   Forgot Password?
                 </button>
@@ -327,22 +327,22 @@ export const AuthExperience: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAuthScreen('register')}
-                className="font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+                className="font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
               >
                 Sign Up
               </button>
             </p>
 
-            {/* Separate, clearly visible Connect Your YouTube Channel card matching Sketch 1 */}
-            <div className="rounded-xl border border-violet-500/35 bg-gradient-to-r from-[#101C36] to-[#171738] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-[var(--hl-shadow-sm)]">
+            {/* Separate, clearly visible Connect Your YouTube Channel card */}
+            <div className="rounded-xl border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2">
-                  <Youtube className="w-4 h-4 text-red-400 shrink-0" />
-                  <h3 className="text-sm font-semibold text-white">
+                  <Youtube className="w-4 h-4 text-red-500 shrink-0" />
+                  <h3 className="text-sm font-semibold text-[var(--hl-text)]">
                     Connect Your YouTube Channel
                   </h3>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-xs text-[var(--hl-text-secondary)] leading-relaxed">
                   Link your channel to monitor comments and detect cyberbullying automatically.
                 </p>
               </div>
@@ -351,7 +351,7 @@ export const AuthExperience: React.FC = () => {
                 onClick={() => {
                   setAuthScreen('connect-youtube');
                 }}
-                className="shrink-0 rounded-lg border border-blue-400/40 bg-blue-500/15 hover:bg-blue-500/25 px-3.5 py-2 text-xs font-semibold text-blue-200 cursor-pointer transition-colors"
+                className="shrink-0 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-violet-fg)] cursor-pointer transition-colors"
               >
                 Connect Channel
               </button>
@@ -372,7 +372,7 @@ export const AuthExperience: React.FC = () => {
             <button
               type="button"
               onClick={() => setAuthScreen('login')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Login
@@ -547,13 +547,13 @@ export const AuthExperience: React.FC = () => {
               setForgotSent(false);
               setAuthScreen('login');
             }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Login
           </button>
 
-          <div className="w-11 h-11 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+          <div className="w-11 h-11 rounded-xl hl-pill-accent flex items-center justify-center">
             <KeyRound className="w-5 h-5" />
           </div>
 
@@ -565,8 +565,8 @@ export const AuthExperience: React.FC = () => {
           </div>
 
           {forgotSent ? (
-            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+            <div className="rounded-xl hl-pill-success p-4 space-y-2">
+              <div className="flex items-center gap-2 text-sm font-semibold">
                 <CheckCircle2 className="w-4 h-4" />
                 Recovery Link Generated (Demo)
               </div>
@@ -622,7 +622,7 @@ export const AuthExperience: React.FC = () => {
         <CyberBackground variant="auth" className="absolute inset-0 w-full h-full opacity-55" />
         <div className="relative z-10 w-full max-w-3xl hl-card p-6 sm:p-8 space-y-6 hl-animate-in">
           <div className="flex items-center justify-between gap-4">
-            <BrandLogo />
+            <BrandLogo tone="adaptive" />
             <button
               type="button"
               onClick={() => setAuthScreen('login')}
@@ -712,7 +712,7 @@ export const AuthExperience: React.FC = () => {
                 onClick={() => {
                   setAuthScreen('connect-youtube');
                 }}
-                className="w-full rounded-lg border border-violet-400/40 bg-violet-600/25 hover:bg-violet-600/35 py-2.5 text-xs font-semibold text-white cursor-pointer transition-colors"
+                className="w-full rounded-lg border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)] hover:opacity-90 py-2.5 text-xs font-semibold text-[var(--hl-violet-fg)] cursor-pointer transition-colors"
               >
                 Connect YouTube Channel
               </button>
@@ -732,7 +732,7 @@ export const AuthExperience: React.FC = () => {
           <button
             type="button"
             onClick={() => setAuthScreen('login')}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Login

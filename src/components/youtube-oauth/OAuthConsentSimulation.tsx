@@ -26,14 +26,14 @@ export const OAuthConsentSimulation: React.FC<OAuthConsentSimulationProps> = ({
   return (
     <div className="space-y-5">
       {/* Demo Simulation Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3.5 py-2.5 text-xs">
-        <span className="inline-flex items-center gap-2 font-semibold text-violet-200">
-          <span className="rounded bg-violet-500/30 border border-violet-400/40 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-100">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl hl-pill-violet px-3.5 py-2.5 text-xs">
+        <span className="inline-flex items-center gap-2 font-semibold">
+          <span className="rounded bg-[var(--hl-surface)] border border-[var(--hl-violet-border)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
             DEMO MODE
           </span>
           Simulated Google OAuth 2.0 Consent Screen
         </span>
-        <span className="text-[11px] text-violet-200/80">No real Google authorization</span>
+        <span className="text-[11px] opacity-85">No real Google authorization</span>
       </div>
 
       <div className="rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-5 space-y-4">
@@ -96,7 +96,7 @@ export const OAuthConsentSimulation: React.FC<OAuthConsentSimulationProps> = ({
             <div className="text-xs">
               <div className="font-semibold text-[var(--hl-text)] flex items-center gap-2">
                 Optional comment moderation permission
-                <span className="rounded bg-violet-500/15 border border-violet-400/30 px-1.5 py-0.5 text-[10px] text-violet-200">
+                <span className="rounded hl-pill-violet px-1.5 py-0.5 text-[10px]">
                   Configurable Next
                 </span>
               </div>
@@ -132,7 +132,7 @@ export const OAuthConsentSimulation: React.FC<OAuthConsentSimulationProps> = ({
           <button
             type="button"
             onClick={onDeny}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 px-4 py-2 text-xs font-semibold text-red-200 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg hl-pill-danger hover:opacity-90 px-4 py-2 text-xs font-semibold cursor-pointer"
           >
             <XCircle className="w-3.5 h-3.5" />
             Deny

@@ -143,7 +143,7 @@ export const ReportsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openEvidenceModalForDraft(draft)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-blue-500/35 bg-blue-500/12 hover:bg-blue-500/20 px-2.5 py-1.5 text-xs font-semibold text-blue-200 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg hl-pill-accent hover:opacity-90 px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             Edit
@@ -151,7 +151,7 @@ export const ReportsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setDeletingDraft(draft)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 hover:bg-red-500/15 px-2.5 py-1.5 text-xs font-medium text-red-300 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg hl-pill-danger hover:opacity-90 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             Delete

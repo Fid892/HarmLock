@@ -19,14 +19,14 @@ export const PermissionReview: React.FC<PermissionReviewProps> = ({
 }) => {
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3.5 py-2.5 text-xs">
-        <span className="inline-flex items-center gap-2 font-semibold text-violet-200">
-          <span className="rounded bg-violet-500/30 border border-violet-400/40 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-100">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl hl-pill-violet px-3.5 py-2.5 text-xs">
+        <span className="inline-flex items-center gap-2 font-semibold">
+          <span className="rounded bg-[var(--hl-surface)] border border-[var(--hl-violet-border)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
             Demo Simulation
           </span>
           Permission Configuration — {channel.channelName} ({channel.handle})
         </span>
-        <span className="text-[11px] text-violet-200/80">Prototype permission toggles</span>
+        <span className="text-[11px] opacity-85">Prototype permission toggles</span>
       </div>
 
       <div className="space-y-3 text-xs">
@@ -41,7 +41,7 @@ export const PermissionReview: React.FC<PermissionReviewProps> = ({
                 <span className="text-sm font-semibold text-[var(--hl-text)]">
                   Read channel information
                 </span>
-                <span className="rounded-full bg-blue-500/15 border border-blue-400/30 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+                <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold">
                   Required Core Scope
                 </span>
               </div>
@@ -70,7 +70,7 @@ export const PermissionReview: React.FC<PermissionReviewProps> = ({
                 <span className="text-sm font-semibold text-[var(--hl-text)]">
                   Retrieve available comments
                 </span>
-                <span className="rounded-full bg-blue-500/15 border border-blue-400/30 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+                <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold">
                   Required Core Scope
                 </span>
               </div>
@@ -97,7 +97,7 @@ export const PermissionReview: React.FC<PermissionReviewProps> = ({
           }`}
         >
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-lg bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+            <div className="w-9 h-9 rounded-lg hl-pill-violet flex items-center justify-center shrink-0">
               <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
@@ -105,7 +105,7 @@ export const PermissionReview: React.FC<PermissionReviewProps> = ({
                 <span className="text-sm font-semibold text-[var(--hl-text)]">
                   Optional moderation permission
                 </span>
-                <span className="rounded-full bg-violet-500/20 border border-violet-400/35 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                <span className="rounded-full hl-pill-violet px-2 py-0.5 text-[10px] font-semibold">
                   Optional • {permissions.optionalModeration ? 'Enabled' : 'Disabled (Read-Only)'}
                 </span>
               </div>

@@ -214,7 +214,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [profile, setProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
   const [settings, setSettings] = useState<AppSettings>(() => {
-    let savedTheme: ThemePreference = 'dark';
+    let savedTheme: ThemePreference = 'light';
     try {
       const t = localStorage.getItem(STORAGE_KEYS.theme);
       if (t === 'light' || t === 'dark') savedTheme = t;

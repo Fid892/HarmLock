@@ -265,10 +265,10 @@ export const EvidenceReportModal: React.FC = () => {
     >
       <div className="space-y-5">
         {/* Legal / AI Classification Disclaimer */}
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[var(--hl-text-secondary)]">
-          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <div className="rounded-xl hl-pill-warning px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            <strong className="text-amber-200">Advisory Notice:</strong> AI classifications and severity assessments are automated screening indicators for evidence organization—they are{' '}
+            <strong>Advisory Notice:</strong> AI classifications and severity assessments are automated screening indicators for evidence organization—they are{' '}
             <strong className="text-[var(--hl-text)]">not legal conclusions</strong>.
           </span>
         </div>
@@ -333,7 +333,7 @@ export const EvidenceReportModal: React.FC = () => {
                 href={activeVideo.youtubeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 break-all"
+                className="inline-flex items-center gap-1 text-xs text-[var(--hl-accent-fg)] hover:underline break-all"
               >
                 {activeVideo.youtubeUrl}
                 <ExternalLink className="w-3 h-3 shrink-0" />
@@ -354,7 +354,7 @@ export const EvidenceReportModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedCommentIds(videoComments.map((c) => c.id))}
-                    className="text-blue-400 hover:text-blue-300 cursor-pointer"
+                    className="text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
                   >
                     Select All
                   </button>
@@ -387,12 +387,12 @@ export const EvidenceReportModal: React.FC = () => {
                       }}
                       className={`rounded-xl border p-3 cursor-pointer transition-colors ${
                         checked
-                          ? 'border-blue-500/50 bg-blue-500/8'
+                          ? 'border-[var(--hl-indigo)] bg-[var(--hl-accent-bg)]/60'
                           : 'border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)]'
                       }`}
                     >
                       <div className="flex items-start gap-3">
-                        <span className="mt-0.5 text-blue-400 shrink-0">
+                        <span className="mt-0.5 text-[var(--hl-accent-fg)] shrink-0">
                           {checked ? (
                             <CheckSquare className="w-4 h-4" />
                           ) : (
@@ -414,7 +414,7 @@ export const EvidenceReportModal: React.FC = () => {
                             &ldquo;{c.commentText}&rdquo;
                           </p>
                           <div className="text-[11px] text-[var(--hl-text-secondary)]">
-                            <span className="font-medium text-blue-300">
+                            <span className="font-medium text-[var(--hl-accent-fg)]">
                               AI Classification: {c.classification}
                             </span>
                             {c.explanation && (
@@ -477,7 +477,7 @@ export const EvidenceReportModal: React.FC = () => {
           <div className="rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--hl-border)] pb-3">
               <div>
-                <div className="text-[11px] font-mono-code uppercase text-blue-400">
+                <div className="text-[11px] font-mono-code uppercase text-[var(--hl-accent-fg)]">
                   {generatedResult?.reportNumber || draftReport?.reportNumber || 'PREVIEW DRAFT'}
                 </div>
                 <h3 className="text-lg font-bold text-[var(--hl-text)] mt-0.5">
@@ -530,7 +530,7 @@ export const EvidenceReportModal: React.FC = () => {
                         <SeverityBadge severity={ev.severity} size="sm" />
                       </div>
                       <p className="text-[var(--hl-text)]">&ldquo;{ev.commentText}&rdquo;</p>
-                      <p className="text-[11px] text-blue-300">
+                      <p className="text-[11px] text-[var(--hl-accent-fg)]">
                         AI Classification: {ev.classification}
                       </p>
                     </div>

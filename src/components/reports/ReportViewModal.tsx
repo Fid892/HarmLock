@@ -62,7 +62,7 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
                 href={report.videoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300"
+                className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
               >
                 {report.videoUrl}
                 <ExternalLink className="w-3 h-3" />
@@ -104,7 +104,7 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
                   </span>
                   <div className="flex items-center gap-1.5">
                     {item.confidenceScore !== undefined && (
-                      <span className="rounded-full border border-blue-500/35 bg-blue-500/12 px-2 py-0.5 text-[10px] font-semibold text-blue-200 tabular-nums">
+                      <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
                         AI Confidence: {item.confidenceScore}% (Demo)
                       </span>
                     )}
@@ -112,7 +112,7 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
                   </div>
                 </div>
                 <p className="text-[var(--hl-text)]">&ldquo;{item.commentText}&rdquo;</p>
-                <p className="text-[11px] text-blue-300">
+                <p className="text-[11px] text-[var(--hl-accent-fg)]">
                   AI Prediction (not verified fact): {item.classification}
                 </p>
                 {item.explanation && (

@@ -15,13 +15,14 @@ import {
   PlusSquare,
   RefreshCw,
   Search,
+  ShieldAlert,
   Tag,
   Trash2,
   User,
+  Video,
 } from 'lucide-react';
-import { CyberBackground } from '../../components/graphics/CyberBackground';
 import { SeverityBadge, StatusBadge } from '../../components/ui/Badges';
-import { DemoNoticeBanner, EmptyState } from '../../components/ui/Primitives';
+import { EmptyState, PageHeader } from '../../components/ui/Primitives';
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import type { MonitoringMode } from '../../types/harmlock';
@@ -48,6 +49,7 @@ export const NormalDashboardPage: React.FC = () => {
     deleteMonitoredIncident,
     refreshMonitoringMatches,
     videos,
+    reports,
     notifications,
     navigate,
     openEvidenceModalForVideo,
@@ -90,6 +92,9 @@ export const NormalDashboardPage: React.FC = () => {
     .filter((n) => n.roleScope === 'both' || n.roleScope === 'normal')
     .slice(0, 3);
 
+  const severeVideosCount = publicVideos.filter((v) => v.severity === 'Severe').length;
+  const savedDraftsCount = reports.filter((r) => r.status === 'Draft').length;
+
   const handleAddMonitor = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -112,55 +117,120 @@ export const NormalDashboardPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5 hl-animate-in">
-      <DemoNoticeBanner compact />
-
-      {/* Welcome & Header Banner */}
-      <section className="relative overflow-hidden hl-card p-5 sm:p-6">
-        <CyberBackground variant="panel" className="absolute inset-0 w-full h-full opacity-55" />
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-blue-400">
-              Welcome back, {profile.name}
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[var(--hl-text)] tracking-tight mt-0.5">
-              Dashboard
-            </h1>
-            <p className="text-sm text-[var(--hl-text-secondary)] mt-1">
-              Monitor a specific person or issue and get automatic updates on new related content.
-            </p>
-          </div>
+    <div className="space-y-6 hl-animate-in">
+      <PageHeader
+        title={`Welcome back, ${profile.name.split(' ')[0]}`}
+        description="Monitor a specific person or issue and review newly detected public YouTube content."
+        actions={
           <button
             type="button"
             onClick={refreshMonitoringMatches}
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer shrink-0"
+            className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-blue-400" />
+            <RefreshCw className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
             Check for Updates
           </button>
+        }
+      />
+
+      {/* Balanced Compact Summary Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="hl-card px-4 py-3.5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-medium text-[var(--hl-text-secondary)]">
+              Monitored Incidents
+            </div>
+            <div className="text-xl font-bold text-[var(--hl-text)] mt-0.5 tabular-nums">
+              {monitoredIncidents.length}
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl hl-pill-accent flex items-center justify-center shrink-0">
+            <Bookmark className="w-4 h-4" />
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => navigate('latest-detected')}
+          className="text-left hl-card-interactive px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div>
+            <div className="text-[11px] font-medium text-[var(--hl-text-secondary)]">
+              Detected Videos
+            </div>
+            <div className="text-xl font-bold text-[var(--hl-text)] mt-0.5 tabular-nums">
+              {publicVideos.length}
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl hl-pill-violet flex items-center justify-center shrink-0">
+            <Video className="w-4 h-4" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('latest-detected', { severityTab: 'Severe' })}
+          className="text-left hl-card-interactive px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div>
+            <div className="text-[11px] font-medium text-[var(--hl-text-secondary)]">
+              Severe Detections
+            </div>
+            <div className="text-xl font-bold text-[var(--hl-severe-fg)] mt-0.5 tabular-nums">
+              {severeVideosCount}
+            </div>
+          </div>
+          <div
+            className="w-9 h-9 rounded-xl border flex items-center justify-center shrink-0"
+            style={{
+              color: 'var(--hl-severe-fg)',
+              backgroundColor: 'var(--hl-severe-bg)',
+              borderColor: 'var(--hl-severe-border)',
+            }}
+          >
+            <ShieldAlert className="w-4 h-4" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('reports', { reportsFilter: 'drafts' })}
+          className="text-left hl-card-interactive px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div>
+            <div className="text-[11px] font-medium text-[var(--hl-text-secondary)]">
+              Saved Drafts
+            </div>
+            <div className="text-xl font-bold text-[var(--hl-text)] mt-0.5 tabular-nums">
+              {savedDraftsCount}
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl hl-pill-warning flex items-center justify-center shrink-0">
+            <FileEdit className="w-4 h-4" />
+          </div>
+        </button>
       </section>
 
-      {/* Active Monitored Incident Card (Matches Sketch 2 & 6) */}
+      {/* Active Monitored Incident */}
       {activeIncident ? (
         <section className="hl-card p-4 sm:p-5 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
-                <Bookmark className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-xl hl-pill-accent flex items-center justify-center shrink-0 mt-0.5">
+                <Bookmark className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]">
-                  Monitored Incident
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-muted)]">
+                  Active Monitored Incident
                 </div>
-                <h2 className="text-base sm:text-lg font-bold text-[var(--hl-text)] truncate">
+                <h2 className="text-base font-bold text-[var(--hl-text)] truncate">
                   {[activeIncident.personOrChannel, activeIncident.issueOrKeyword]
                     .filter(Boolean)
                     .join(' – ')}
                 </h2>
                 <div className="text-xs text-[var(--hl-text-secondary)] mt-0.5">
                   Keyword:{' '}
-                  <span className="text-[var(--hl-text)]">
+                  <span className="text-[var(--hl-text)] font-medium">
                     {activeIncident.issueOrKeyword || activeIncident.personOrChannel}
                   </span>
                   <span className="mx-2 text-[var(--hl-text-muted)]">•</span>
@@ -169,9 +239,9 @@ export const NormalDashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 lg:gap-6">
-              <div className="flex items-center gap-2.5 text-xs">
-                <Calendar className="w-4 h-4 text-blue-400 shrink-0" />
+            <div className="flex flex-wrap items-center gap-4 lg:gap-5">
+              <div className="flex items-center gap-2 text-xs">
+                <Calendar className="w-4 h-4 text-[var(--hl-accent-fg)] shrink-0" />
                 <div>
                   <div className="font-semibold text-[var(--hl-text)]">Monitoring Period</div>
                   <div className="text-[var(--hl-text-secondary)]">
@@ -183,9 +253,7 @@ export const NormalDashboardPage: React.FC = () => {
               </div>
 
               <StatusBadge
-                status={
-                  activeIncident.status === 'Active' ? 'Monitoring Active' : 'Paused'
-                }
+                status={activeIncident.status === 'Active' ? 'Monitoring Active' : 'Paused'}
               />
 
               <div className="relative">
@@ -209,12 +277,12 @@ export const NormalDashboardPage: React.FC = () => {
                     >
                       {activeIncident.status === 'Active' ? (
                         <>
-                          <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
+                          <PauseCircle className="w-3.5 h-3.5 text-[var(--hl-warning-fg)]" />
                           Pause Monitoring
                         </>
                       ) : (
                         <>
-                          <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
+                          <PlayCircle className="w-3.5 h-3.5 text-[var(--hl-success-fg)]" />
                           Resume Monitoring
                         </>
                       )}
@@ -225,7 +293,7 @@ export const NormalDashboardPage: React.FC = () => {
                         deleteMonitoredIncident(activeIncident.id);
                         setIncidentMenuOpen(false);
                       }}
-                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-red-300 hover:bg-red-500/15 cursor-pointer flex items-center gap-2"
+                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer flex items-center gap-2"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Remove Incident
@@ -236,7 +304,6 @@ export const NormalDashboardPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Saved Incidents Switcher Pills */}
           {monitoredIncidents.length > 1 && (
             <div className="pt-2.5 border-t border-[var(--hl-border)] flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-medium text-[var(--hl-text-muted)] mr-1">
@@ -252,7 +319,7 @@ export const NormalDashboardPage: React.FC = () => {
                     onClick={() => setActiveIncidentId(inc.id)}
                     className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
                       selected
-                        ? 'bg-blue-500/20 text-blue-200 border border-blue-500/40'
+                        ? 'hl-pill-accent font-semibold'
                         : 'bg-[var(--hl-surface-muted)] text-[var(--hl-text-secondary)] border border-[var(--hl-border)] hover:text-[var(--hl-text)]'
                     }`}
                   >
@@ -270,12 +337,12 @@ export const NormalDashboardPage: React.FC = () => {
         />
       )}
 
-      {/* Monitor a New Person / Issue Form Card (Matches Sketch 2 & 6) */}
+      {/* Monitor a New Person / Issue Form */}
       <section className="hl-card p-4 sm:p-5">
-        <form onSubmit={handleAddMonitor} className="space-y-4">
+        <form onSubmit={handleAddMonitor} className="space-y-3.5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-            <div className="lg:col-span-4 flex items-center gap-2.5">
-              <PlusSquare className="w-5 h-5 text-violet-400 shrink-0" />
+            <div className="lg:col-span-4 flex items-center gap-2">
+              <PlusSquare className="w-4 h-4 text-[var(--hl-violet-fg)] shrink-0" />
               <h2 className="text-sm font-bold text-[var(--hl-text)]">
                 Monitor a New Person / Issue
               </h2>
@@ -322,7 +389,7 @@ export const NormalDashboardPage: React.FC = () => {
                   name="dash-monitoring-mode"
                   checked={monitoringMode === 'from-date'}
                   onChange={() => setMonitoringMode('from-date')}
-                  className="accent-violet-500"
+                  className="accent-indigo-600"
                 />
                 From a specific date
               </label>
@@ -333,7 +400,7 @@ export const NormalDashboardPage: React.FC = () => {
                   name="dash-monitoring-mode"
                   checked={monitoringMode === 'daily'}
                   onChange={() => setMonitoringMode('daily')}
-                  className="accent-violet-500"
+                  className="accent-indigo-600"
                 />
                 <span>Daily (New content only)</span>
                 <span title="Checks daily for newly published videos matching this person or keyword.">
@@ -368,7 +435,7 @@ export const NormalDashboardPage: React.FC = () => {
           </div>
 
           {formError && (
-            <p className="text-xs text-red-400 flex items-center gap-1.5" role="alert">
+            <p className="text-xs text-[var(--hl-danger-fg)] flex items-center gap-1.5" role="alert">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               {formError}
             </p>
@@ -376,10 +443,9 @@ export const NormalDashboardPage: React.FC = () => {
         </form>
       </section>
 
-      {/* Lower Grid: Latest Detected Content + Recent Alerts & Quick Actions (No charts!) */}
+      {/* Main Content Grid: Latest Detected Content + Recent Alerts & Quick Actions */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Latest Detected Content */}
-        <section className="xl:col-span-7 hl-card p-5 space-y-4">
+        <section className="xl:col-span-7 hl-card p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[var(--hl-text)]">
               Latest Detected Content
@@ -387,7 +453,7 @@ export const NormalDashboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('latest-detected')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
             >
               View All
               <ArrowRight className="w-3.5 h-3.5" />
@@ -417,7 +483,7 @@ export const NormalDashboardPage: React.FC = () => {
                         href={vid.youtubeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 font-medium"
+                        className="inline-flex items-center gap-1 text-[var(--hl-danger-fg)] hover:underline font-medium"
                       >
                         YouTube
                         <ExternalLink className="w-3 h-3" />
@@ -428,14 +494,14 @@ export const NormalDashboardPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <SeverityBadge severity={vid.severity} size="sm" />
                   <button
                     type="button"
                     onClick={() => openEvidenceModalForVideo(vid)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors"
                   >
-                    <FileText className="w-3.5 h-3.5 text-blue-400" />
+                    <FileText className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
                     Collect Evidence
                   </button>
 
@@ -494,34 +560,35 @@ export const NormalDashboardPage: React.FC = () => {
           </div>
         </section>
 
-        {/* Right Column: Recent Alerts + Quick Actions */}
         <div className="xl:col-span-5 space-y-5">
           {/* Recent Alerts */}
-          <section className="hl-card p-5 space-y-3.5">
+          <section className="hl-card p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[var(--hl-text)]">Recent Alerts</h2>
               <button
                 type="button"
                 onClick={() => navigate('notifications')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
               >
                 View All
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="divide-y divide-[var(--hl-border)]">
               {recentAlerts.map((alert) => (
                 <button
                   key={alert.id}
                   type="button"
                   onClick={() => navigate(alert.targetRoute)}
-                  className="w-full text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)] p-3 flex items-start justify-between gap-3 cursor-pointer transition-colors"
+                  className="w-full text-left py-3 first:pt-1 last:pb-1 hover:bg-[var(--hl-surface-hover)]/60 rounded-lg px-2 -mx-2 flex items-start justify-between gap-3 cursor-pointer transition-colors"
                 >
                   <div className="flex items-start gap-2.5 min-w-0">
                     <AlertTriangle
                       className={`w-4 h-4 shrink-0 mt-0.5 ${
-                        alert.severity === 'Severe' ? 'text-red-400' : 'text-amber-400'
+                        alert.severity === 'Severe'
+                          ? 'text-[var(--hl-severe-fg)]'
+                          : 'text-[var(--hl-moderate-fg)]'
                       }`}
                     />
                     <div className="min-w-0">
@@ -541,16 +608,16 @@ export const NormalDashboardPage: React.FC = () => {
             </div>
           </section>
 
-          {/* Quick Actions (Search & Detect, Review Drafts, Generate Report) */}
-          <section className="hl-card p-5 space-y-3.5">
+          {/* Quick Actions */}
+          <section className="hl-card p-5 space-y-3">
             <h2 className="text-base font-bold text-[var(--hl-text)]">Quick Actions</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 xl:grid-cols-1 gap-2.5">
               <button
                 type="button"
                 onClick={() => navigate('search')}
-                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-blue-500/40 hover:bg-blue-500/8 p-3.5 flex items-start gap-3 cursor-pointer transition-colors"
+                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-accent-border)] hover:bg-[var(--hl-accent-bg)]/50 p-3 flex items-start gap-3 cursor-pointer transition-colors"
               >
-                <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                <div className="w-8 h-8 rounded-lg hl-pill-accent flex items-center justify-center shrink-0">
                   <Search className="w-4 h-4" />
                 </div>
                 <div>
@@ -564,9 +631,9 @@ export const NormalDashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => navigate('reports', { reportsFilter: 'drafts' })}
-                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-violet-500/40 hover:bg-violet-500/8 p-3.5 flex items-start gap-3 cursor-pointer transition-colors"
+                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-violet-border)] hover:bg-[var(--hl-violet-bg)]/50 p-3 flex items-start gap-3 cursor-pointer transition-colors"
               >
-                <div className="w-8 h-8 rounded-lg bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-400 shrink-0">
+                <div className="w-8 h-8 rounded-lg hl-pill-violet flex items-center justify-center shrink-0">
                   <FileEdit className="w-4 h-4" />
                 </div>
                 <div>
@@ -580,9 +647,9 @@ export const NormalDashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openEvidenceModalForVideo(latestVideos[0])}
-                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-blue-500/40 hover:bg-blue-500/8 p-3.5 flex items-start gap-3 cursor-pointer transition-colors"
+                className="text-left rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-accent-border)] hover:bg-[var(--hl-accent-bg)]/50 p-3 flex items-start gap-3 cursor-pointer transition-colors"
               >
-                <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                <div className="w-8 h-8 rounded-lg hl-pill-accent flex items-center justify-center shrink-0">
                   <FilePlus2 className="w-4 h-4" />
                 </div>
                 <div>

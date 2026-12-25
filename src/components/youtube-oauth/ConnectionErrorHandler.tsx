@@ -66,8 +66,8 @@ export const ConnectionErrorHandler: React.FC<ConnectionErrorHandlerProps> = ({
               <div
                 className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                   activeScenario.tone === 'amber'
-                    ? 'bg-amber-500/20 text-amber-300'
-                    : 'bg-red-500/20 text-red-300'
+                    ? 'hl-pill-warning'
+                    : 'hl-pill-danger'
                 }`}
               >
                 <AlertTriangle className="w-5 h-5" />
@@ -112,7 +112,7 @@ export const ConnectionErrorHandler: React.FC<ConnectionErrorHandlerProps> = ({
             <button
               type="button"
               onClick={onRecoverHealthy}
-              className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-medium text-emerald-200 cursor-pointer inline-flex items-center gap-1.5"
+              className="rounded-lg hl-pill-success hover:opacity-90 px-3.5 py-2 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               Reset to Healthy Demo State
@@ -151,8 +151,8 @@ export const ConnectionErrorHandler: React.FC<ConnectionErrorHandlerProps> = ({
             disabled={connectionState === 'disconnected'}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               connectionState === 'connected'
-                ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                ? 'hl-pill-success font-semibold'
+                : 'border-[var(--hl-success-border)] text-[var(--hl-success-fg)] hover:bg-[var(--hl-success-bg)]'
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -170,11 +170,11 @@ export const ConnectionErrorHandler: React.FC<ConnectionErrorHandlerProps> = ({
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
                   active
                     ? sc.tone === 'amber'
-                      ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                      : 'border-red-400 bg-red-500/25 text-red-100'
+                      ? 'hl-pill-warning font-semibold'
+                      : 'hl-pill-danger font-semibold'
                     : sc.tone === 'amber'
-                    ? 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                    : 'border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+                    ? 'border-[var(--hl-warning-border)] text-[var(--hl-warning-fg)] hover:bg-[var(--hl-warning-bg)]'
+                    : 'border-[var(--hl-danger-border)] text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)]'
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5" />

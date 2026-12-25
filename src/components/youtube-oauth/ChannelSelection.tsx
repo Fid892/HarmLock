@@ -28,14 +28,14 @@ export const ChannelSelection: React.FC<ChannelSelectionProps> = ({
 }) => {
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/35 bg-blue-500/10 px-3.5 py-2.5 text-xs">
-        <span className="inline-flex items-center gap-2 font-semibold text-blue-200">
-          <span className="rounded bg-blue-500/25 border border-blue-400/40 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-100">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl hl-pill-accent px-3.5 py-2.5 text-xs">
+        <span className="inline-flex items-center gap-2 font-semibold">
+          <span className="rounded bg-[var(--hl-surface)] border border-[var(--hl-accent-border)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
             DEMO MODE
           </span>
           Authorized YouTube Channel Retrieved
         </span>
-        <span className="text-[11px] text-blue-200/80">Automatic retrieval after consent</span>
+        <span className="text-[11px] opacity-85">Automatic retrieval after consent</span>
       </div>
 
       {loading ? (
@@ -67,7 +67,7 @@ export const ChannelSelection: React.FC<ChannelSelectionProps> = ({
                     <h2 className="text-base font-bold text-[var(--hl-text)] truncate">
                       {retrievedChannel.channelName}
                     </h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <span className="inline-flex items-center gap-1 rounded-full hl-pill-success px-2.5 py-0.5 text-[10px] font-semibold">
                       <CheckCircle2 className="w-3 h-3" />
                       Channel Retrieved (Demo)
                     </span>

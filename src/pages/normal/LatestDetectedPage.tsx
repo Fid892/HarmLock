@@ -7,7 +7,7 @@ import {
   MoreVertical,
 } from 'lucide-react';
 import { SeverityBadge } from '../../components/ui/Badges';
-import { DemoNoticeBanner, EmptyState, PageHeader } from '../../components/ui/Primitives';
+import { EmptyState, PageHeader } from '../../components/ui/Primitives';
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import type { SeverityLevel } from '../../types/harmlock';
@@ -53,7 +53,6 @@ export const LatestDetectedPage: React.FC = () => {
       if (sortOrder === 'harmful-desc') {
         return b.harmfulComments - a.harmfulComments;
       }
-      // Default: Rank (High to Low priority)
       if (a.priorityRankOrder !== b.priorityRankOrder) {
         return a.priorityRankOrder - b.priorityRankOrder;
       }
@@ -61,23 +60,50 @@ export const LatestDetectedPage: React.FC = () => {
     });
   }, [latestSeverityTab, publicVideos, sortOrder]);
 
-  const severityTabs: Array<{ id: RankedSeverity; label: string; activeStyle: string }> = [
-    {
-      id: 'Severe',
-      label: 'Severe',
-      activeStyle: 'border-red-500/60 bg-red-500/20 text-red-200',
-    },
-    {
-      id: 'Moderate',
-      label: 'Moderate',
-      activeStyle: 'border-amber-500/60 bg-amber-500/20 text-amber-200',
-    },
-    {
-      id: 'Low',
-      label: 'Low',
-      activeStyle: 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200',
-    },
-  ];
+  const tabStyleFor = (sev: RankedSeverity, selected: boolean): React.CSSProperties | undefined => {
+    if (!selected) return undefined;
+    if (sev === 'Severe') {
+      return {
+        color: 'var(--hl-severe-fg)',
+        backgroundColor: 'var(--hl-severe-bg)',
+        borderColor: 'var(--hl-severe-border)',
+      };
+    }
+    if (sev === 'Moderate') {
+      return {
+        color: 'var(--hl-moderate-fg)',
+        backgroundColor: 'var(--hl-moderate-bg)',
+        borderColor: 'var(--hl-moderate-border)',
+      };
+    }
+    return {
+      color: 'var(--hl-low-fg)',
+      backgroundColor: 'var(--hl-low-bg)',
+      borderColor: 'var(--hl-low-border)',
+    };
+  };
+
+  const rankStyleFor = (sev: RankedSeverity): React.CSSProperties => {
+    if (sev === 'Severe') {
+      return {
+        color: 'var(--hl-severe-fg)',
+        backgroundColor: 'var(--hl-severe-bg)',
+        borderColor: 'var(--hl-severe-border)',
+      };
+    }
+    if (sev === 'Moderate') {
+      return {
+        color: 'var(--hl-moderate-fg)',
+        backgroundColor: 'var(--hl-moderate-bg)',
+        borderColor: 'var(--hl-moderate-border)',
+      };
+    }
+    return {
+      color: 'var(--hl-low-fg)',
+      backgroundColor: 'var(--hl-low-bg)',
+      borderColor: 'var(--hl-low-border)',
+    };
+  };
 
   return (
     <div className="space-y-5 hl-animate-in">
@@ -87,34 +113,34 @@ export const LatestDetectedPage: React.FC = () => {
         backAction={{ label: 'Back to Dashboard', onClick: () => navigate('dashboard') }}
       />
 
-      <DemoNoticeBanner
-        compact
-        customText="Priority rankings and severity categories shown below represent illustrative sample data in Demo Mode—not live AI model confidence scores or legal conclusions."
-      />
-
-      {/* Severity Filter Tabs & Sort Bar (Matches Sketch 5) */}
+      {/* Severity Filter Tabs & Sort Bar */}
       <section className="hl-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold text-[var(--hl-text-secondary)]">Severity:</span>
-          <div role="tablist" aria-label="Filter detected videos by severity" className="inline-flex rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-1 gap-1">
-            {severityTabs.map((tab) => {
-              const selected = latestSeverityTab === tab.id;
+          <div
+            role="tablist"
+            aria-label="Filter detected videos by severity"
+            className="inline-flex rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-1 gap-1"
+          >
+            {(['Severe', 'Moderate', 'Low'] as RankedSeverity[]).map((sev) => {
+              const selected = latestSeverityTab === sev;
               return (
                 <button
-                  key={tab.id}
+                  key={sev}
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  onClick={() => setLatestSeverityTab(tab.id)}
+                  onClick={() => setLatestSeverityTab(sev)}
+                  style={tabStyleFor(sev, selected)}
                   className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors inline-flex items-center gap-2 border ${
                     selected
-                      ? tab.activeStyle
+                      ? ''
                       : 'border-transparent text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)]'
                   }`}
                 >
-                  <span>{tab.label}</span>
-                  <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[10px] tabular-nums">
-                    {counts[tab.id]}
+                  <span>{sev}</span>
+                  <span className="rounded-full bg-[var(--hl-surface)]/80 border border-[var(--hl-border)] px-1.5 py-0.5 text-[10px] tabular-nums">
+                    {counts[sev]}
                   </span>
                 </button>
               );
@@ -123,7 +149,10 @@ export const LatestDetectedPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <label htmlFor="ranked-sort" className="text-xs font-semibold text-[var(--hl-text-secondary)] whitespace-nowrap">
+          <label
+            htmlFor="ranked-sort"
+            className="text-xs font-semibold text-[var(--hl-text-secondary)] whitespace-nowrap"
+          >
             Sort by:
           </label>
           <select
@@ -146,25 +175,19 @@ export const LatestDetectedPage: React.FC = () => {
           description="Try switching severity tabs or adding a new monitored incident on the Dashboard."
         />
       ) : (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           {rankedVideos.map((vid, idx) => {
             const rankNumber = idx + 1;
-            const rankBadgeColor =
-              latestSeverityTab === 'Severe'
-                ? 'from-red-600/35 to-red-900/35 border-red-500/45 text-red-200'
-                : latestSeverityTab === 'Moderate'
-                ? 'from-amber-600/30 to-amber-900/30 border-amber-500/45 text-amber-200'
-                : 'from-emerald-600/30 to-emerald-900/30 border-emerald-500/45 text-emerald-200';
-
             return (
               <article
                 key={vid.id}
                 className="hl-card-interactive p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
               >
                 <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                  {/* Rank Indicator Ribbon */}
+                  {/* Rank Indicator */}
                   <div
-                    className={`w-12 h-14 rounded-xl bg-gradient-to-b border flex flex-col items-center justify-center shrink-0 ${rankBadgeColor}`}
+                    style={rankStyleFor(latestSeverityTab)}
+                    className="w-12 h-14 rounded-xl border flex flex-col items-center justify-center shrink-0"
                     title={`Priority Rank #${rankNumber} in ${latestSeverityTab}`}
                   >
                     <span className="text-sm font-extrabold tabular-nums">
@@ -186,14 +209,15 @@ export const LatestDetectedPage: React.FC = () => {
                       {vid.title}
                     </h2>
                     <div className="text-xs text-[var(--hl-text-secondary)]">
-                      Channel: <span className="text-[var(--hl-text)] font-medium">{vid.channelName}</span>
+                      Channel:{' '}
+                      <span className="text-[var(--hl-text)] font-medium">{vid.channelName}</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
                       <a
                         href={vid.youtubeUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 font-medium"
+                        className="inline-flex items-center gap-1 text-[var(--hl-danger-fg)] hover:underline font-medium"
                       >
                         YouTube Link
                         <ExternalLink className="w-3 h-3" />
@@ -210,16 +234,16 @@ export const LatestDetectedPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between lg:justify-end gap-4 shrink-0">
                   <div className="space-y-1 text-xs tabular-nums border-l border-[var(--hl-border)] pl-3.5 min-w-[170px]">
                     <div className="flex items-center gap-1.5 text-[var(--hl-text-secondary)]">
-                      <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
+                      <MessageSquare className="w-3.5 h-3.5 text-[var(--hl-text-muted)]" />
                       Total Comments:{' '}
                       <strong className="text-[var(--hl-text)]">
                         {vid.totalComments.toLocaleString()}
                       </strong>
                     </div>
                     <div className="flex items-center gap-1.5 text-[var(--hl-text-secondary)]">
-                      <AlertCircle className="w-3.5 h-3.5 text-red-400" />
+                      <AlertCircle className="w-3.5 h-3.5 text-[var(--hl-severe-fg)]" />
                       Harmful Comments:{' '}
-                      <strong className="text-red-300">
+                      <strong className="text-[var(--hl-severe-fg)]">
                         {vid.harmfulComments.toLocaleString()}
                       </strong>
                     </div>
