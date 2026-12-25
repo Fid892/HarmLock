@@ -7,6 +7,9 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 
+from database import Base, engine
+from models import User, Incident, Evidence, Report, ReportEvidence
+
 app = FastAPI(
     title="HarmLock API",
     description="Backend API for HarmLock Cyberbullying Detection System",
@@ -34,17 +37,24 @@ def health_check():
         "status": "ok"
     }
 
+
 @app.get("/health/db")
 def database_health_check(db: Session = Depends(get_db)):
     try:
-        db_name = db.execute(text("SELECT current_database()")).scalar_one()
+        db_name = db.execute(
+            text("SELECT current_database()")
+        ).scalar_one()
+
         return {
             "status": "ok",
             "database": "connected",
             "database_name": db_name
         }
-    except (SQLAlchemyError, RuntimeError) as exc:
+
+    except Exception as exc:
+        print("DATABASE HEALTH CHECK ERROR:", repr(exc))
         raise HTTPException(
             status_code=503,
-            detail="Database connection failed. Check backend/.env settings and ensure PostgreSQL is running."
+            detail="Database connection failed. Check the backend terminal."
         ) from exc
+
