@@ -50,3 +50,5 @@ Thumbs.db
 # Allow safe environment templates
 !.env.example
 !**/.env.example
+
+backend/harmlock.db
