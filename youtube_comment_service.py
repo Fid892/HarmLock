@@ -261,6 +261,7 @@ def fetch_comments_page(
                 "nextPageToken": None,
                 "hasMore": False,
                 "pagesFetched": 0,
+                "pagesAttempted": 1,
                 "message": "Comments are disabled for this video by its owner.",
             }
         if exc.status_code == 404 or exc.reason == "videoNotFound":
@@ -273,6 +274,7 @@ def fetch_comments_page(
                 "nextPageToken": None,
                 "hasMore": False,
                 "pagesFetched": 0,
+                "pagesAttempted": 1,
                 "message": (
                     f"Video '{validated['video_id']}' is unavailable. "
                     "It may not exist, may be private, or may have been removed."
@@ -303,6 +305,7 @@ def fetch_comments_page(
         "nextPageToken": next_page_token,
         "hasMore": bool(next_page_token),
         "pagesFetched": 1,
+        "pagesAttempted": 1,
         "message": "" if comments else "No public top-level comments found on this video.",
     }
 
@@ -347,6 +350,7 @@ def fetch_video_comments(
 
     current_token: str | None = validated["page_token"] or None
     pages_fetched = 0
+    pages_attempted = 0
     duplicates_skipped = 0
     page_total_results: int | None = None
     has_more = False
@@ -366,6 +370,7 @@ def fetch_video_comments(
         if current_token:
             seen_page_tokens.add(current_token)
 
+        pages_attempted += 1
         try:
             page = fetch_comments_page(
                 api_key=clean_api_key,
@@ -387,6 +392,7 @@ def fetch_video_comments(
                 "pageTotalResults": page_total_results,
                 "duplicatesSkipped": duplicates_skipped,
                 "pagesFetched": pages_fetched,
+                "pagesAttempted": pages_attempted,
                 "nextPageToken": current_token,
                 "hasMore": True,
                 "partial": True,
@@ -410,6 +416,7 @@ def fetch_video_comments(
                     **page,
                     "query": query_meta,
                     "duplicatesSkipped": 0,
+                    "pagesAttempted": pages_attempted,
                     "partial": False,
                     "isComplete": False,
                     "repeatedPageTokenDetected": False,
@@ -425,6 +432,7 @@ def fetch_video_comments(
                 "pageTotalResults": page_total_results,
                 "duplicatesSkipped": duplicates_skipped,
                 "pagesFetched": pages_fetched,
+                "pagesAttempted": pages_attempted,
                 "nextPageToken": None,
                 "hasMore": False,
                 "partial": True,
@@ -505,6 +513,7 @@ def fetch_video_comments(
         "pageTotalResults": page_total_results,
         "duplicatesSkipped": duplicates_skipped,
         "pagesFetched": pages_fetched,
+        "pagesAttempted": pages_attempted,
         "nextPageToken": current_token if has_more else None,
         "hasMore": has_more,
         "partial": False,
