@@ -39,6 +39,11 @@ htmlcov/
 *.onnx
 *.bin
 *.safetensors
+*.ckpt
+sentencepiece.bpe.model
+backend/models/
+backend/tokenizer/
+**/best_model.pt
 
 # Editor & OS files
 .vscode/*

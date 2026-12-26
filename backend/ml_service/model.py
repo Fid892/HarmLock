@@ -69,6 +69,8 @@ class HarmLockSeverityClassifier(nn.Module):
         rnn_hidden_size: int = 256,
         dropout: float = 0.3,
         freeze_backbone: bool = False,
+        local_files_only: bool = False,
+        cache_dir: Optional[str] = None,
     ) -> None:
         super().__init__()
         head_type = head_type.lower()
@@ -81,8 +83,12 @@ class HarmLockSeverityClassifier(nn.Module):
         self.rnn_hidden_size = rnn_hidden_size
         self.dropout_rate = dropout
 
-        self.config = AutoConfig.from_pretrained(backbone_name)
-        self.encoder = AutoModel.from_pretrained(backbone_name, config=self.config)
+        hf_kwargs: Dict[str, object] = {"local_files_only": local_files_only}
+        if cache_dir:
+            hf_kwargs["cache_dir"] = cache_dir
+
+        self.config = AutoConfig.from_pretrained(backbone_name, **hf_kwargs)
+        self.encoder = AutoModel.from_pretrained(backbone_name, config=self.config, **hf_kwargs)
         hidden_size = self.config.hidden_size
 
         if freeze_backbone:
@@ -157,15 +163,24 @@ def save_checkpoint(model: HarmLockSeverityClassifier, path: str, extra: Optiona
     torch.save(payload, path)
 
 
-def load_checkpoint(path: str, device: str = "cpu") -> Tuple[HarmLockSeverityClassifier, dict]:
+def load_checkpoint(
+    path: str,
+    device: str = "cpu",
+    local_files_only: bool = False,
+    cache_dir: Optional[str] = None,
+    backbone_name_override: Optional[str] = None,
+) -> Tuple[HarmLockSeverityClassifier, dict]:
     payload = torch.load(path, map_location=device)
     cfg = payload["model_config"]
+    backbone_name = backbone_name_override or cfg["backbone_name"]
     model = HarmLockSeverityClassifier(
-        backbone_name=cfg["backbone_name"],
+        backbone_name=backbone_name,
         head_type=cfg["head_type"],
         num_labels=cfg["num_labels"],
         rnn_hidden_size=cfg["rnn_hidden_size"],
         dropout=cfg["dropout"],
+        local_files_only=local_files_only,
+        cache_dir=cache_dir,
     )
     model.load_state_dict(payload["state_dict"])
     model.to(device)
