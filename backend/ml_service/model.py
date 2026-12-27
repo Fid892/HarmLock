@@ -170,7 +170,12 @@ def load_checkpoint(
     cache_dir: Optional[str] = None,
     backbone_name_override: Optional[str] = None,
 ) -> Tuple[HarmLockSeverityClassifier, dict]:
-    payload = torch.load(path, map_location=device)
+    payload = torch.load(
+        path,
+        map_location="cpu",
+        mmap=True,
+        weights_only=True,
+    )
     cfg = payload["model_config"]
     backbone_name = backbone_name_override or cfg["backbone_name"]
     model = HarmLockSeverityClassifier(
