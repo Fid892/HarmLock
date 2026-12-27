@@ -12,6 +12,7 @@ from youtube_search_service import (
     YouTubeSearchError,
     _api_get_json,
     _clean_text,
+    _extract_items_list,
     load_api_key,
 )
 
@@ -131,66 +132,201 @@ def validate_comment_inputs(
     }
 
 
+def _require_comment_dict(
+    mapping: dict[str, Any],
+    key: str,
+    *,
+    required: bool = True,
+) -> dict[str, Any]:
+    """Read a nested dict inside a commentThread payload or raise invalidResponse."""
+    if key not in mapping or mapping[key] is None:
+        if required:
+            raise YouTubeSearchError(
+                f"Malformed YouTube comment response (missing '{key}' object).",
+                reason="invalidResponse",
+                stage="comment_fetch",
+                estimated_quota_attempted=1,
+            )
+        return {}
+    value = mapping[key]
+    if not isinstance(value, dict):
+        raise YouTubeSearchError(
+            f"Malformed YouTube comment response ('{key}' must be an object).",
+            reason="invalidResponse",
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        )
+    return value
+
+
+def _require_comment_optional_str(
+    mapping: dict[str, Any],
+    key: str,
+    default: str = "",
+) -> str:
+    """Read an optional string inside a comment payload; reject wrong types."""
+    if key not in mapping or mapping[key] is None:
+        return default
+    value = mapping[key]
+    if not isinstance(value, str):
+        raise YouTubeSearchError(
+            f"Malformed YouTube comment response ('{key}' must be a string).",
+            reason="invalidResponse",
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        )
+    return value
+
+
+def _validate_comment_pagination(data: dict[str, Any]) -> tuple[int | None, str | None]:
+    """Validate pageInfo and nextPageToken fields from a commentThreads response."""
+    page_total_results: int | None = None
+    if "pageInfo" in data and data["pageInfo"] is not None:
+        page_info = data["pageInfo"]
+        if not isinstance(page_info, dict):
+            raise YouTubeSearchError(
+                "Malformed YouTube comment response ('pageInfo' must be an object).",
+                reason="invalidResponse",
+                stage="comment_fetch",
+                estimated_quota_attempted=1,
+            )
+        if "totalResults" in page_info and page_info["totalResults"] is not None:
+            raw_total = page_info["totalResults"]
+            if isinstance(raw_total, bool):
+                raise YouTubeSearchError(
+                    "Malformed YouTube comment response ('totalResults' must be an integer).",
+                    reason="invalidResponse",
+                    stage="comment_fetch",
+                    estimated_quota_attempted=1,
+                )
+            if isinstance(raw_total, int):
+                parsed_total = raw_total
+            elif isinstance(raw_total, str) and raw_total.strip().isdigit():
+                parsed_total = int(raw_total.strip())
+            else:
+                raise YouTubeSearchError(
+                    "Malformed YouTube comment response ('totalResults' must be a non-negative integer).",
+                    reason="invalidResponse",
+                    stage="comment_fetch",
+                    estimated_quota_attempted=1,
+                )
+            if parsed_total < 0:
+                raise YouTubeSearchError(
+                    "Malformed YouTube comment response ('totalResults' cannot be negative).",
+                    reason="invalidResponse",
+                    stage="comment_fetch",
+                    estimated_quota_attempted=1,
+                )
+            page_total_results = parsed_total
+
+    next_page_token: str | None = None
+    if "nextPageToken" in data and data["nextPageToken"] is not None:
+        raw_token = data["nextPageToken"]
+        if not isinstance(raw_token, str):
+            raise YouTubeSearchError(
+                "Malformed YouTube comment response ('nextPageToken' must be a string).",
+                reason="invalidResponse",
+                stage="comment_fetch",
+                estimated_quota_attempted=1,
+            )
+        cleaned_token = raw_token.strip()
+        if any(ch.isspace() for ch in cleaned_token):
+            raise YouTubeSearchError(
+                "Malformed YouTube comment response ('nextPageToken' contains whitespace).",
+                reason="invalidResponse",
+                stage="comment_fetch",
+                estimated_quota_attempted=1,
+            )
+        next_page_token = cleaned_token or None
+
+    return page_total_results, next_page_token
+
+
 def normalize_comment_item(
     item: dict[str, Any],
     fallback_video_id: str = "",
 ) -> dict[str, Any]:
-    """Convert a YouTube commentThread item into a HarmLock JSON-ready dict.
+    """Validate and convert a YouTube commentThread item into a HarmLock dict.
 
     Preserves the author's original UTF-8 text (Malayalam, English, Manglish,
     emojis, masked words, punctuation, and spacing) without modification.
     """
-    thread_snippet = item.get("snippet", {}) if isinstance(item.get("snippet"), dict) else {}
-    top_comment = (
-        thread_snippet.get("topLevelComment", {})
-        if isinstance(thread_snippet.get("topLevelComment"), dict)
-        else {}
-    )
-    snippet = (
-        top_comment.get("snippet", {})
-        if isinstance(top_comment.get("snippet"), dict)
-        else {}
-    )
+    if not isinstance(item, dict):
+        raise YouTubeSearchError(
+            "Malformed YouTube comment response (expected thread object).",
+            reason="invalidResponse",
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        )
+    thread_snippet = _require_comment_dict(item, "snippet", required=True)
+    top_comment = _require_comment_dict(thread_snippet, "topLevelComment", required=True)
+    snippet = _require_comment_dict(top_comment, "snippet", required=True)
 
-    video_id = str(
-        snippet.get("videoId")
-        or thread_snippet.get("videoId")
-        or fallback_video_id
-        or ""
+    raw_comment_id = (
+        _require_comment_optional_str(top_comment, "id", "").strip()
+        or _require_comment_optional_str(item, "id", "").strip()
     )
-    comment_id = str(top_comment.get("id") or item.get("id") or "")
+    if not raw_comment_id:
+        raise YouTubeSearchError(
+            "Malformed YouTube comment response (missing comment id).",
+            reason="invalidResponse",
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        )
+
+    snippet_vid = _require_comment_optional_str(snippet, "videoId", "").strip()
+    thread_vid = _require_comment_optional_str(thread_snippet, "videoId", "").strip()
+    video_id = snippet_vid or thread_vid or _clean_text(fallback_video_id)
+    if not is_video_id(video_id):
+        raise YouTubeSearchError(
+            "Malformed YouTube comment response (missing or invalid videoId).",
+            reason="invalidResponse",
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        )
 
     # Prefer textOriginal so exact characters/spacing/emojis/masked words are preserved.
-    raw_text = snippet.get("textOriginal")
+    raw_text: str | None = None
+    if "textOriginal" in snippet and snippet["textOriginal"] is not None:
+        if not isinstance(snippet["textOriginal"], str):
+            raise YouTubeSearchError(
+                "Malformed YouTube comment response ('textOriginal' must be a string).",
+                reason="invalidResponse",
+                stage="comment_fetch",
+                estimated_quota_attempted=1,
+            )
+        raw_text = snippet["textOriginal"]
+
     if raw_text is None or raw_text == "":
-        raw_text = snippet.get("textDisplay")
-    comment_text = "" if raw_text is None else str(raw_text)
+        if "textDisplay" in snippet and snippet["textDisplay"] is not None:
+            if not isinstance(snippet["textDisplay"], str):
+                raise YouTubeSearchError(
+                    "Malformed YouTube comment response ('textDisplay' must be a string).",
+                    reason="invalidResponse",
+                    stage="comment_fetch",
+                    estimated_quota_attempted=1,
+                )
+            raw_text = snippet["textDisplay"]
 
-    author_channel_obj = snippet.get("authorChannelId")
-    author_channel_id = (
-        str(author_channel_obj.get("value", ""))
-        if isinstance(author_channel_obj, dict)
-        else ""
-    )
+    comment_text = "" if raw_text is None else raw_text
 
-    author_name = snippet.get("authorDisplayName")
-    published_at = snippet.get("publishedAt")
-    updated_at = snippet.get("updatedAt")
+    author_channel_obj = _require_comment_dict(snippet, "authorChannelId", required=False)
+    author_channel_id = _require_comment_optional_str(author_channel_obj, "value", "")
 
-    comment_url = (
-        f"https://www.youtube.com/watch?v={video_id}&lc={comment_id}"
-        if video_id and comment_id
-        else ""
-    )
+    author_name = _require_comment_optional_str(snippet, "authorDisplayName", "")
+    published_at = _require_comment_optional_str(snippet, "publishedAt", "")
+    updated_at = _require_comment_optional_str(snippet, "updatedAt", "")
+
+    comment_url = f"https://www.youtube.com/watch?v={video_id}&lc={raw_comment_id}"
 
     return {
         "videoId": video_id,
-        "commentId": comment_id,
-        "authorName": "Unknown author" if not author_name else str(author_name),
+        "commentId": raw_comment_id,
+        "authorName": "Unknown author" if not author_name else author_name,
         "authorChannelId": author_channel_id,
         "commentText": comment_text,
-        "publishedAt": "" if published_at is None else str(published_at),
-        "updatedAt": "" if updated_at is None else str(updated_at),
+        "publishedAt": published_at,
+        "updatedAt": updated_at,
         "likeCount": _safe_int(snippet.get("likeCount"), default=0),
         "replyCount": _safe_int(thread_snippet.get("totalReplyCount"), default=0),
         "youtubeCommentUrl": comment_url,
@@ -259,7 +395,7 @@ def fetch_comments_page(
                 "fetchedCount": 0,
                 "pageTotalResults": None,
                 "nextPageToken": None,
-                "hasMore": False,
+                "hasMore": None,
                 "pagesFetched": 0,
                 "pagesAttempted": 1,
                 "message": "Comments are disabled for this video by its owner.",
@@ -272,7 +408,7 @@ def fetch_comments_page(
                 "fetchedCount": 0,
                 "pageTotalResults": None,
                 "nextPageToken": None,
-                "hasMore": False,
+                "hasMore": None,
                 "pagesFetched": 0,
                 "pagesAttempted": 1,
                 "message": (
@@ -282,19 +418,21 @@ def fetch_comments_page(
             }
         raise
 
-    raw_items = data.get("items", [])
-    comments = [
-        normalize_comment_item(item, fallback_video_id=validated["video_id"])
-        for item in raw_items
-        if isinstance(item, dict)
-    ]
-
-    page_info = data.get("pageInfo") if isinstance(data.get("pageInfo"), dict) else {}
-    raw_total = page_info.get("totalResults")
-    # Note: pageInfo.totalResults is only YouTube's per-page API value, NOT total video comments.
-    page_total_results = None if raw_total is None else _safe_int(raw_total, default=0)
-
-    next_page_token = _clean_text(data.get("nextPageToken")) or None
+    try:
+        raw_items = _extract_items_list(data, "comment_fetch")
+        comments = [
+            normalize_comment_item(item, fallback_video_id=validated["video_id"])
+            for item in raw_items
+        ]
+        page_total_results, next_page_token = _validate_comment_pagination(data)
+    except YouTubeSearchError as exc:
+        raise YouTubeSearchError(
+            exc.message,
+            status_code=exc.status_code,
+            reason=exc.reason,
+            stage="comment_fetch",
+            estimated_quota_attempted=1,
+        ) from None
 
     return {
         "status": "ok",
@@ -397,6 +535,10 @@ def fetch_video_comments(
                 "hasMore": True,
                 "partial": True,
                 "isComplete": False,
+                "retrievalScope": "top_level_comments",
+                "startedFromBeginning": not bool(validated["page_token"]),
+                "allTopLevelCommentsRetrieved": False,
+                "repliesRetrieved": False,
                 "repeatedPageTokenDetected": False,
                 "error": {
                     "statusCode": exc.status_code,
@@ -419,6 +561,10 @@ def fetch_video_comments(
                     "pagesAttempted": pages_attempted,
                     "partial": False,
                     "isComplete": False,
+                "retrievalScope": "top_level_comments",
+                "startedFromBeginning": not bool(validated["page_token"]),
+                "allTopLevelCommentsRetrieved": False,
+                "repliesRetrieved": False,
                     "repeatedPageTokenDetected": False,
                     "error": None,
                 }
@@ -434,9 +580,13 @@ def fetch_video_comments(
                 "pagesFetched": pages_fetched,
                 "pagesAttempted": pages_attempted,
                 "nextPageToken": None,
-                "hasMore": False,
+                "hasMore": None,
                 "partial": True,
                 "isComplete": False,
+                "retrievalScope": "top_level_comments",
+                "startedFromBeginning": not bool(validated["page_token"]),
+                "allTopLevelCommentsRetrieved": False,
+                "repliesRetrieved": False,
                 "repeatedPageTokenDetected": False,
                 "error": {
                     "statusCode": 403 if page_status == "comments_disabled" else 404,
@@ -500,7 +650,7 @@ def fetch_video_comments(
             f"({len(comments)} unique comment(s) fetched)."
         )
     elif not comments:
-        message = "No public top-level comments found on this video."
+        message = ("No top-level comments returned in the requested pages." if validated["page_token"] or has_more else "No public top-level comments found on this video.")
     else:
         message = ""
 
@@ -515,9 +665,13 @@ def fetch_video_comments(
         "pagesFetched": pages_fetched,
         "pagesAttempted": pages_attempted,
         "nextPageToken": current_token if has_more else None,
-        "hasMore": has_more,
+        "hasMore": None if repeated_token_detected else has_more,
+        "retrievalScope": "top_level_comments",
+        "startedFromBeginning": not bool(validated["page_token"]),
+        "allTopLevelCommentsRetrieved": not bool(validated["page_token"]) and not has_more and not repeated_token_detected,
+        "repliesRetrieved": False,
         "partial": False,
-        "isComplete": not has_more and not repeated_token_detected,
+        "isComplete": not bool(validated["page_token"]) and not has_more and not repeated_token_detected,
         "repeatedPageTokenDetected": repeated_token_detected,
         "error": None,
         "message": message,

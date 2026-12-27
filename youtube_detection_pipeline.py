@@ -4,6 +4,15 @@ Connects youtube_search_service.py and youtube_comment_service.py without
 modifying either service. Independent of FastAPI, databases, frontend UI,
 and ML inference.
 
+Completeness semantics:
+- retrievalScope is always "top_level_comments" and repliesRetrieved is False.
+- Use allTopLevelCommentsRetrieved (and per-video allTopLevelCommentsRetrieved /
+  startedFromBeginning / limitedByBudget / hasMoreComments) for explicit
+  completeness checks.
+- Legacy fields allCommentsRetrieved and isComplete are retained for backward
+  compatibility and strictly represent TOP-LEVEL comment retrieval completeness
+  only (they do NOT mean replies were fetched).
+
 Important:
 - Produces raw, untouched multilingual comment records ready for future ML
   classification (mlClassificationStatus="pending").
@@ -15,6 +24,8 @@ Important:
 
 from datetime import datetime
 from typing import Any
+
+from youtube_reply_service import fetch_parent_replies
 
 from youtube_comment_service import (
     MAX_ALLOWED_PAGES,
@@ -33,6 +44,7 @@ from youtube_search_service import (
     _clean_text,
     build_published_after,
     build_search_query,
+    fetch_video_comment_counts,
     is_channel_id,
     sanitize_message,
     search_videos,
@@ -44,12 +56,16 @@ DEFAULT_MAX_COMMENTS_PER_VIDEO = 10
 DEFAULT_MAX_PAGES_PER_VIDEO = 1
 DEFAULT_MAX_TOTAL_COMMENT_PAGES = 5
 DEFAULT_MAX_ESTIMATED_QUOTA_UNITS = 250
+DEFAULT_MAX_REPLIES_PER_PARENT = 20
+DEFAULT_MAX_REPLY_PAGES_PER_PARENT = 2
+DEFAULT_MAX_TOTAL_REPLY_PAGES = 10
 
 MAX_ALLOWED_TOTAL_COMMENT_PAGES = 50
 MAX_ALLOWED_ESTIMATED_QUOTA_UNITS = 10000
 
 SEARCH_LIST_QUOTA_COST = 100
 CHANNELS_LIST_QUOTA_COST = 1
+VIDEOS_LIST_QUOTA_COST = 1
 COMMENT_THREAD_PAGE_QUOTA_COST = 1
 
 DAILY_QUOTA_ERROR_REASONS = frozenset(
@@ -153,9 +169,9 @@ def _estimate_failed_search_quota(exc: YouTubeSearchError, channel_name: str) ->
 
     clean_channel = _clean_text(channel_name)
     if exc.stage == "channel_resolution":
-        if clean_channel.startswith("@"):
+        if clean_channel.startswith("@") or is_channel_id(clean_channel):
             return CHANNELS_LIST_QUOTA_COST
-        if clean_channel and not is_channel_id(clean_channel):
+        if clean_channel:
             return SEARCH_LIST_QUOTA_COST
         return 0
     return estimate_search_quota_units(clean_channel)
@@ -198,29 +214,35 @@ def _resolve_attempted_pages(
 
 
 def estimate_search_quota_units(channel_name: str | None = "") -> int:
-    """Estimate worst-case YouTube API quota units for the search step.
+    """Estimate YouTube API quota units for the search step of a single request.
 
-    - Person/keyword only or raw UC... channel ID: 100 units (1 search.list)
-    - Channel @handle: 101 units (1 channels.list + 1 search.list)
-    - Plain channel name: 200 units (channel search.list + video search.list)
+    - Person/keyword only (no channel filter): 100 units (1 search.list)
+    - Explicit UC... channel ID: 101 units (1 channels.list verification + 1 search.list)
+    - Exact @handle: 101 units (1 channels.list lookup + 1 search.list)
+    - Plain channel name: 100 units (candidate search.list only; confirmation is
+      required before video search runs in a subsequent request)
     """
     clean_channel = _clean_text(channel_name)
-    if not clean_channel or is_channel_id(clean_channel):
+    if not clean_channel:
         return SEARCH_LIST_QUOTA_COST
-    if clean_channel.startswith("@"):
+    if is_channel_id(clean_channel) or clean_channel.startswith("@"):
         return CHANNELS_LIST_QUOTA_COST + SEARCH_LIST_QUOTA_COST
-    return SEARCH_LIST_QUOTA_COST * 2
+    return SEARCH_LIST_QUOTA_COST
 
 
 def _estimate_actual_search_quota(channel_name: str, search_status: str) -> int:
-    """Conservatively estimate search quota spent based on returned status."""
+    """Estimate search quota spent based on returned status (no unattempted charges)."""
     clean_channel = _clean_text(channel_name)
-    if search_status in ("ambiguous_channel", "channel_not_found"):
-        if clean_channel.startswith("@"):
+    if search_status in (
+        "ambiguous_channel",
+        "channel_confirmation_required",
+        "channel_not_found",
+    ):
+        if clean_channel.startswith("@") or is_channel_id(clean_channel):
             return CHANNELS_LIST_QUOTA_COST
-        if clean_channel and not is_channel_id(clean_channel):
+        if clean_channel:
             return SEARCH_LIST_QUOTA_COST
-        return SEARCH_LIST_QUOTA_COST
+        return 0
     return estimate_search_quota_units(clean_channel)
 
 
@@ -311,17 +333,20 @@ def _build_video_entry(
     *,
     comment_status: str,
     comments: list[dict[str, Any]] | None = None,
+    total_video_comments: int | None = None,
     page_total_results: int | None = None,
     pages_fetched: int = 0,
     estimated_pages_attempted: int = 0,
     duplicates_skipped: int = 0,
-    has_more_comments: bool = False,
+    has_more_comments: bool | None = None,
     next_page_token: str | None = None,
     partial: bool = False,
     is_complete: bool = False,
     repeated_page_token_detected: bool = False,
     error: dict[str, Any] | None = None,
     message: str = "",
+    limited_by_budget: bool = False,
+    started_from_beginning: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble one JSON-compatible video+comments entry with no fake ML labels."""
     comment_list = list(comments) if comments is not None else []
@@ -337,14 +362,20 @@ def _build_video_entry(
         "commentStatus": comment_status,
         "fetchedCommentCount": len(comment_list),
         "pageTotalResults": page_total_results,
-        # commentThreads.list does not provide true total video comment counts.
-        "totalVideoComments": None,
+        # Populated from videos.list statistics.commentCount; None if unavailable.
+        "totalVideoComments": total_video_comments,
         "pagesFetched": pages_fetched,
         "estimatedCommentPagesAttempted": estimated_pages_attempted,
         "duplicatesSkipped": duplicates_skipped,
         "hasMoreComments": has_more_comments,
+        "retrievalScope": "top_level_comments",
+        "startedFromBeginning": started_from_beginning,
+        "allTopLevelCommentsRetrieved": is_complete,
+        "repliesRetrieved": False,
+        "limitedByBudget": limited_by_budget,
         "nextPageToken": next_page_token,
         "partial": partial,
+        # Legacy alias: top-level completeness only (replies are NOT fetched).
         "isComplete": is_complete,
         "repeatedPageTokenDetected": repeated_page_token_detected,
         "mlClassificationStatus": "pending",
@@ -383,24 +414,44 @@ def _compute_summary(
     invalid_video_ids_skipped: int,
     video_entries: list[dict[str, Any]],
     estimated_search_quota_used: int,
+    estimated_video_stats_quota_used: int = 0,
+    video_stats_requests_attempted: int = 0,
+    video_stats_status: str = "not_requested",
+    video_stats_error: dict[str, Any] | None = None,
     estimated_quota_budget: int,
     max_total_comment_pages: int,
     quota_budget_reached: bool,
     total_page_budget_reached: bool,
     quota_exhausted: bool,
     rate_limited: bool,
+    estimated_reply_quota_used: int = 0,
 ) -> dict[str, Any]:
     """Compute summary counts directly from the actual returned video entries.
 
     Single source of truth prevents double counting:
     - estimatedCommentPagesAttempted = sum(entry["estimatedCommentPagesAttempted"])
-    - estimatedQuotaUsed = estimatedSearchQuotaUsed + estimatedCommentPagesAttempted * 1
+    - estimatedQuotaUsed = (
+        estimatedSearchQuotaUsed
+        + estimatedVideoStatsQuotaUsed
+        + estimatedCommentPagesAttempted * 1
+      )
     All quota figures are estimates, not live Google Cloud quota measurements.
     """
-    processed_statuses = {"ok", "empty", "comments_disabled", "video_not_found", "partial", "failed"}
+    processed_statuses = {
+        "ok",
+        "empty",
+        "empty_incomplete",
+        "comments_disabled",
+        "video_not_found",
+        "partial",
+        "failed",
+    }
     videos_processed = sum(1 for v in video_entries if v["commentStatus"] in processed_statuses)
     videos_with_comments = sum(1 for v in video_entries if v["fetchedCommentCount"] > 0)
     videos_empty_comments = sum(1 for v in video_entries if v["commentStatus"] == "empty")
+    videos_empty_incomplete = sum(
+        1 for v in video_entries if v["commentStatus"] == "empty_incomplete"
+    )
     videos_comments_disabled = sum(
         1 for v in video_entries if v["commentStatus"] == "comments_disabled"
     )
@@ -416,6 +467,9 @@ def _compute_summary(
     videos_skipped_rate_limit = sum(
         1 for v in video_entries if v["commentStatus"] == "skipped_rate_limited"
     )
+    videos_unknown_availability = sum(
+        1 for v in video_entries if v["hasMoreComments"] is None
+    )
 
     total_comments_fetched = sum(v["fetchedCommentCount"] for v in video_entries)
     duplicate_comments_skipped = sum(v["duplicatesSkipped"] for v in video_entries)
@@ -425,13 +479,16 @@ def _compute_summary(
     )
     estimated_quota_used = (
         estimated_search_quota_used
+        + estimated_video_stats_quota_used
         + estimated_comment_pages_attempted * COMMENT_THREAD_PAGE_QUOTA_COST
+        + estimated_reply_quota_used
     )
     remaining_estimated_quota = max(0, estimated_quota_budget - estimated_quota_used)
     remaining_comment_pages = max(0, max_total_comment_pages - estimated_comment_pages_attempted)
     local_quota_budget_consumed = estimated_quota_used >= estimated_quota_budget
     local_page_budget_consumed = estimated_comment_pages_attempted >= max_total_comment_pages
-    work_skipped_due_to_budget = videos_skipped_budget > 0
+    videos_limited_budget = sum(1 for v in video_entries if v["limitedByBudget"])
+    work_skipped_due_to_budget = videos_skipped_budget > 0 or videos_limited_budget > 0
 
     return {
         "videosFound": videos_found,
@@ -441,20 +498,35 @@ def _compute_summary(
         "videosProcessed": videos_processed,
         "videosWithComments": videos_with_comments,
         "videosEmptyComments": videos_empty_comments,
+        "videosEmptyIncomplete": videos_empty_incomplete,
         "videosCommentsDisabled": videos_comments_disabled,
         "videosUnavailable": videos_unavailable,
+        "videosUnknownAvailability": videos_unknown_availability,
         "videosPartial": videos_partial,
         "videosFailed": videos_failed,
         "videosSkippedBudget": videos_skipped_budget,
+        "videosLimitedByBudget": videos_limited_budget,
         "videosSkippedQuota": videos_skipped_quota,
         "videosSkippedRateLimit": videos_skipped_rate_limit,
         "totalCommentsFetched": total_comments_fetched,
+        "totalRepliesFetched": sum(
+    v.get("fetchedReplyCount", 0) for v in video_entries
+),
+"replyPagesAttempted": sum(
+    r.get("pagesAttempted", 0)
+    for v in video_entries
+    for r in v.get("replyResults", [])
+),
         "duplicateCommentsSkipped": duplicate_comments_skipped,
         "totalCommentPagesFetched": total_comment_pages_fetched,
         "estimatedCommentPagesAttempted": estimated_comment_pages_attempted,
         "maxTotalCommentPages": max_total_comment_pages,
         "remainingCommentPages": remaining_comment_pages,
         "estimatedSearchQuotaUsed": estimated_search_quota_used,
+        "estimatedVideoStatsQuotaUsed": estimated_video_stats_quota_used,
+        "videoStatsRequestsAttempted": video_stats_requests_attempted,
+        "videoStatsStatus": video_stats_status,
+        "videoStatsError": video_stats_error,
         "estimatedQuotaUsed": estimated_quota_used,
         "estimatedQuotaBudget": estimated_quota_budget,
         "remainingEstimatedQuotaUnits": remaining_estimated_quota,
@@ -467,8 +539,135 @@ def _compute_summary(
         "quotaExhausted": quota_exhausted,
         "rateLimited": rate_limited,
     }
+def _fetch_replies_with_budget(
+    api_key,
+    video_id,
+    parent_comment_id,
+    max_replies,
+    max_pages,
+    remaining_reply_pages,
+    remaining_quota,
+):
+    allowed_pages = min(
+        max_pages,
+        max(0, remaining_reply_pages),
+        max(0, remaining_quota),
+    )
 
+    if allowed_pages <= 0:
+        return {
+            "status": "skipped_budget_limit",
+            "videoId": video_id,
+            "parentCommentId": parent_comment_id,
+            "retrievalScope": "replies_for_one_parent",
+            "replies": [],
+            "fetchedReplyCount": 0,
+            "duplicatesSkipped": 0,
+            "pagesAttempted": 0,
+            "pagesFetched": 0,
+            "estimatedQuotaUsed": 0,
+            "remainingEstimatedQuotaUnits": 0,
+            "nextPageToken": None,
+            "hasMore": None,
+            "repeatedPageTokenDetected": False,
+            "startedFromBeginning": True,
+            "allRepliesForParentRetrieved": False,
+            "limitedByBudget": True,
+            "truncated": True,
+            "partial": False,
+            "quotaExceeded": False,
+            "rateLimited": False,
+            "stopReason": "quota_budget_limit",
+            "error": None,
+        }
 
+    return fetch_parent_replies(
+        api_key=api_key,
+        video_id=video_id,
+        parent_comment_id=parent_comment_id,
+        max_results=min(100, max_replies),
+        max_pages=allowed_pages,
+        max_replies=max_replies,
+        max_quota_units=allowed_pages,
+    )
+def _collect_video_replies(
+    api_key,
+    video_entries,
+    max_replies_per_parent,
+    max_reply_pages_per_parent,
+    max_total_reply_pages,
+    remaining_quota,
+    quota_exhausted=False,
+    rate_limited=False,
+):
+    pages_attempted = 0
+    total_replies = 0
+    seen_reply_ids = set()
+
+    for video in video_entries:
+        video["replies"] = []
+        video["replyResults"] = []
+        video["fetchedReplyCount"] = 0
+
+        for comment in video["comments"]:
+            reply_count = comment.get("replyCount", 0)
+
+            if not isinstance(reply_count, int) or reply_count <= 0:
+                continue
+
+            parent_id = comment["commentId"]
+
+            if quota_exhausted or rate_limited:
+                video["replyResults"].append({
+                    "parentCommentId": parent_id,
+                    "status": "skipped_api_limit",
+                    "allRepliesForParentRetrieved": False,
+                })
+                continue
+
+            result = _fetch_replies_with_budget(
+                api_key=api_key,
+                video_id=video["videoId"],
+                parent_comment_id=parent_id,
+                max_replies=max_replies_per_parent,
+                max_pages=max_reply_pages_per_parent,
+                remaining_reply_pages=(
+                    max_total_reply_pages - pages_attempted
+                ),
+                remaining_quota=remaining_quota,
+            )
+
+            pages_attempted += result["pagesAttempted"]
+            remaining_quota -= result["estimatedQuotaUsed"]
+
+            video["replyResults"].append(result)
+
+            for reply in result["replies"]:
+                reply_id = reply["commentId"]
+
+                if reply_id in seen_reply_ids:
+                    continue
+
+                seen_reply_ids.add(reply_id)
+                video["replies"].append(reply)
+                total_replies += 1
+
+            if result.get("quotaExceeded"):
+                quota_exhausted = True
+
+            if result.get("rateLimited"):
+                rate_limited = True
+
+        video["fetchedReplyCount"] = len(video["replies"])
+        video["repliesRetrieved"] = bool(video["replies"])
+
+    return {
+        "totalRepliesFetched": total_replies,
+        "replyPagesAttempted": pages_attempted,
+        "remainingEstimatedQuotaUnits": remaining_quota,
+        "quotaExhausted": quota_exhausted,
+        "rateLimited": rate_limited,
+    }
 def run_detection_pipeline(
     api_key: str,
     person_name: str | None = "",
@@ -484,6 +683,11 @@ def run_detection_pipeline(
     max_estimated_quota_units: int = DEFAULT_MAX_ESTIMATED_QUOTA_UNITS,
     now_utc: datetime | None = None,
     search_order: str | None = DEFAULT_SEARCH_ORDER,
+    include_video_comment_counts: bool = True,
+    include_replies: bool = False,
+    max_replies_per_parent: int = DEFAULT_MAX_REPLIES_PER_PARENT,
+    max_reply_pages_per_parent: int = DEFAULT_MAX_REPLY_PAGES_PER_PARENT,
+    max_total_reply_pages: int = DEFAULT_MAX_TOTAL_REPLY_PAGES,
 ) -> dict[str, Any]:
     """Run the full Search -> Comments pipeline with conservative quota protection."""
     validated = validate_pipeline_inputs(
@@ -500,6 +704,29 @@ def run_detection_pipeline(
         max_estimated_quota_units=max_estimated_quota_units,
         now_utc=now_utc,
         search_order=search_order,
+        )
+    if type(include_replies) is not bool:
+        raise ValueError("include_replies must be a boolean.")
+
+    _validate_int_range(
+        max_replies_per_parent,
+        "max_replies_per_parent",
+        1,
+        1000,
+    )
+
+    _validate_int_range(
+        max_reply_pages_per_parent,
+        "max_reply_pages_per_parent",
+        1,
+        10,
+    )
+
+    _validate_int_range(
+        max_total_reply_pages,
+        "max_total_reply_pages",
+        1,
+        50,
     )
 
     if not api_key or not api_key.strip():
@@ -570,6 +797,9 @@ def run_detection_pipeline(
             "summary": summary,
             "executionCompleted": False,
             "allCommentsRetrieved": False,
+            "allTopLevelCommentsRetrieved": False,
+            "retrievalScope": "top_level_comments",
+            "repliesRetrieved": False,
             "partial": False,
             "truncated": False,
             "isComplete": False,
@@ -601,7 +831,11 @@ def run_detection_pipeline(
         "maxEstimatedQuotaUnits": validated["max_estimated_quota_units"],
     }
 
-    if search_status in ("ambiguous_channel", "channel_not_found"):
+    if search_status in (
+        "ambiguous_channel",
+        "channel_confirmation_required",
+        "channel_not_found",
+    ):
         summary = _compute_summary(
             videos_found=0,
             unique_videos=0,
@@ -621,9 +855,18 @@ def run_detection_pipeline(
             "query": query_meta,
             "selectedChannel": None,
             "channelOptions": search_result.get("channelOptions", []),
+            "requiresChannelConfirmation": bool(
+                search_result.get(
+                    "requiresChannelConfirmation",
+                    search_status in ("ambiguous_channel", "channel_confirmation_required"),
+                )
+            ),
             "summary": summary,
             "executionCompleted": True,
             "allCommentsRetrieved": False,
+            "allTopLevelCommentsRetrieved": False,
+            "retrievalScope": "top_level_comments",
+            "repliesRetrieved": False,
             "partial": False,
             "truncated": False,
             "isComplete": False,
@@ -677,6 +920,9 @@ def run_detection_pipeline(
             "summary": summary,
             "executionCompleted": True,
             "allCommentsRetrieved": all_retrieved,
+            "allTopLevelCommentsRetrieved": all_retrieved,
+            "retrievalScope": "top_level_comments",
+            "repliesRetrieved": False,
             "partial": False,
             "truncated": invalid_video_ids_skipped > 0,
             "isComplete": all_retrieved,
@@ -690,6 +936,13 @@ def run_detection_pipeline(
             ),
         }
 
+    # Step 2.5: Optionally fetch batched statistics.commentCount via videos.list (1 unit).
+    video_comment_counts: dict[str, int | None] = {}
+    estimated_video_stats_quota_used = 0
+    video_stats_requests_attempted = 0
+    video_stats_status = "not_requested"
+    video_stats_error: dict[str, Any] | None = None
+
     # Step 3: Fetch top-level comments for each unique video within budget.
     video_entries: list[dict[str, Any]] = []
     seen_comment_ids: set[str] = set()
@@ -700,12 +953,54 @@ def run_detection_pipeline(
     total_page_budget_reached = False
     stop_error_info: dict[str, Any] | None = None
 
+    if include_video_comment_counts:
+        remaining_for_stats = validated["max_estimated_quota_units"] - estimated_quota_used
+        if remaining_for_stats < VIDEOS_LIST_QUOTA_COST:
+            video_stats_status = "skipped_budget_limit"
+            quota_budget_reached = True
+        else:
+            try:
+                stats_res = fetch_video_comment_counts(
+                    clean_api_key,
+                    [v["videoId"] for v in unique_video_list],
+                )
+                video_stats_requests_attempted = int(stats_res.get("requestsAttempted", 0) or 0)
+                estimated_video_stats_quota_used = (
+                    video_stats_requests_attempted * VIDEOS_LIST_QUOTA_COST
+                )
+                estimated_quota_used += estimated_video_stats_quota_used
+                video_comment_counts = stats_res.get("counts", {})
+                video_stats_status = "ok"
+            except YouTubeSearchError as exc:
+                video_stats_requests_attempted = max(
+                    1, int(exc.estimated_quota_attempted or 1)
+                )
+                estimated_video_stats_quota_used = (
+                    video_stats_requests_attempted * VIDEOS_LIST_QUOTA_COST
+                )
+                estimated_quota_used += estimated_video_stats_quota_used
+                video_stats_status = "failed"
+                video_stats_error = {
+                    "stage": "video_statistics",
+                    "statusCode": exc.status_code,
+                    "reason": sanitize_message(exc.reason, clean_api_key),
+                    "message": sanitize_message(exc.message, clean_api_key),
+                }
+                if _is_daily_quota_error(exc.reason):
+                    quota_exhausted = True
+                    stop_error_info = video_stats_error
+                elif _is_rate_limit_error(exc.reason):
+                    rate_limited = True
+                    stop_error_info = video_stats_error
+
     for video in unique_video_list:
+        reported_total_comments = video_comment_counts.get(video["videoId"])
         if quota_exhausted:
             video_entries.append(
                 _build_video_entry(
                     video,
                     comment_status="skipped_quota_exceeded",
+                    total_video_comments=reported_total_comments,
                     message="Skipped because YouTube Data API quota was exhausted.",
                 )
             )
@@ -716,6 +1011,7 @@ def run_detection_pipeline(
                 _build_video_entry(
                     video,
                     comment_status="skipped_rate_limited",
+                    total_video_comments=reported_total_comments,
                     message="Skipped because YouTube Data API returned a temporary rate limit.",
                 )
             )
@@ -739,6 +1035,7 @@ def run_detection_pipeline(
                 _build_video_entry(
                     video,
                     comment_status="skipped_budget_limit",
+                    total_video_comments=reported_total_comments,
                     message=(
                         "Skipped because the configured comment page or estimated "
                         "quota budget was reached."
@@ -771,6 +1068,7 @@ def run_detection_pipeline(
                 _build_video_entry(
                     video,
                     comment_status="failed",
+                    total_video_comments=reported_total_comments,
                     estimated_pages_attempted=1,
                     partial=False,
                     is_complete=False,
@@ -789,6 +1087,8 @@ def run_detection_pipeline(
         c_status = comment_result.get("status", "ok")
         c_pages_fetched = int(comment_result.get("pagesFetched", 0) or 0)
         c_error = comment_result.get("error")
+        raw_sfb = comment_result.get("startedFromBeginning")
+        started_from_beginning = raw_sfb if isinstance(raw_sfb, bool) else None
         pages_attempted = _resolve_attempted_pages(
             comment_result,
             allowed_pages=allowed_pages,
@@ -802,13 +1102,15 @@ def run_detection_pipeline(
                 _build_video_entry(
                     video,
                     comment_status=c_status,
+                    total_video_comments=reported_total_comments,
                     page_total_results=comment_result.get("pageTotalResults"),
                     pages_fetched=c_pages_fetched,
                     estimated_pages_attempted=pages_attempted,
-                    has_more_comments=False,
+                    has_more_comments=None,
                     next_page_token=None,
                     partial=False,
                     is_complete=False,
+                    started_from_beginning=started_from_beginning,
                     message=comment_result.get("message", ""),
                 )
             )
@@ -825,14 +1127,16 @@ def run_detection_pipeline(
                     video,
                     comment_status="partial",
                     comments=unique_comments,
+                    total_video_comments=reported_total_comments,
                     page_total_results=comment_result.get("pageTotalResults"),
                     pages_fetched=c_pages_fetched,
                     estimated_pages_attempted=pages_attempted,
                     duplicates_skipped=total_dups,
-                    has_more_comments=bool(comment_result.get("hasMore", True)),
+                    has_more_comments=comment_result.get("hasMore"),
                     next_page_token=comment_result.get("nextPageToken"),
                     partial=True,
                     is_complete=False,
+                    started_from_beginning=started_from_beginning,
                     repeated_page_token_detected=bool(
                         comment_result.get("repeatedPageTokenDetected", False)
                     ),
@@ -851,21 +1155,59 @@ def run_detection_pipeline(
             continue
 
         # c_status == "ok"
+        raw_comment_list = comment_result.get("comments", [])
+        raw_fetched_count = comment_result.get("fetchedCount")
+        if (
+            isinstance(raw_fetched_count, int)
+            and not isinstance(raw_fetched_count, bool)
+            and raw_fetched_count >= 0
+        ):
+            service_fetched_count = raw_fetched_count
+        else:
+            service_fetched_count = len(raw_comment_list)
+
         unique_comments, cross_dups = _deduplicate_comments(
-            comment_result.get("comments", []), seen_comment_ids
+            raw_comment_list, seen_comment_ids
         )
         total_dups = int(comment_result.get("duplicatesSkipped", 0) or 0) + cross_dups
-        v_comment_status = "ok" if unique_comments else "empty"
 
-        has_more = bool(comment_result.get("hasMore", False))
+        has_more = comment_result.get("hasMore")
         repeated_tok = bool(comment_result.get("repeatedPageTokenDetected", False))
-        v_complete = bool(comment_result.get("isComplete", False)) and not has_more and not repeated_tok
+        raw_complete = comment_result.get(
+            "allTopLevelCommentsRetrieved",
+            comment_result.get("isComplete", False),
+        )
+        v_complete = (
+            bool(raw_complete)
+            and has_more is False
+            and not repeated_tok
+            and started_from_beginning is not False
+        )
+
+        if unique_comments:
+            v_comment_status = "ok"
+        elif v_complete:
+            v_comment_status = "empty"
+        else:
+            v_comment_status = "empty_incomplete"
+
+        # Mark limited_by_budget ONLY when local budget reduced allowed_pages below
+        # max_pages_per_video and prevented fetching further pages before max_comments_per_video
+        # was independently reached.
+        limited_by_budget = (
+            has_more is True
+            and not repeated_tok
+            and allowed_pages < validated["max_pages_per_video"]
+            and pages_attempted >= allowed_pages
+            and service_fetched_count < validated["max_comments_per_video"]
+        )
 
         video_entries.append(
             _build_video_entry(
                 video,
                 comment_status=v_comment_status,
                 comments=unique_comments,
+                total_video_comments=reported_total_comments,
                 page_total_results=comment_result.get("pageTotalResults"),
                 pages_fetched=c_pages_fetched,
                 estimated_pages_attempted=pages_attempted,
@@ -874,11 +1216,50 @@ def run_detection_pipeline(
                 next_page_token=comment_result.get("nextPageToken"),
                 partial=False,
                 is_complete=v_complete,
+                limited_by_budget=limited_by_budget,
+                started_from_beginning=started_from_beginning,
                 repeated_page_token_detected=repeated_tok,
                 message=comment_result.get("message", ""),
             )
         )
+        reply_collection_summary = {
+        "totalRepliesFetched": 0,
+        "replyPagesAttempted": 0,
+        "remainingEstimatedQuotaUnits": max(
+            0,
+            validated["max_estimated_quota_units"] - estimated_quota_used,
+        ),
+        "quotaExhausted": quota_exhausted,
+        "rateLimited": rate_limited,
+    }
 
+    estimated_reply_quota_used = 0
+
+    if include_replies:
+        remaining_reply_quota = max(
+            0,
+            validated["max_estimated_quota_units"] - estimated_quota_used,
+        )
+
+        reply_collection_summary = _collect_video_replies(
+            api_key=clean_api_key,
+            video_entries=video_entries,
+            max_replies_per_parent=max_replies_per_parent,
+            max_reply_pages_per_parent=max_reply_pages_per_parent,
+            max_total_reply_pages=max_total_reply_pages,
+            remaining_quota=remaining_reply_quota,
+            quota_exhausted=quota_exhausted,
+            rate_limited=rate_limited,
+        )
+
+        estimated_reply_quota_used = sum(
+            result.get("estimatedQuotaUsed", 0)
+            for video in video_entries
+            for result in video.get("replyResults", [])
+        )
+
+        quota_exhausted = reply_collection_summary["quotaExhausted"]
+        rate_limited = reply_collection_summary["rateLimited"]
     summary = _compute_summary(
         videos_found=videos_found,
         unique_videos=len(unique_video_list),
@@ -886,6 +1267,11 @@ def run_detection_pipeline(
         invalid_video_ids_skipped=invalid_video_ids_skipped,
         video_entries=video_entries,
         estimated_search_quota_used=estimated_search_quota_used,
+        estimated_video_stats_quota_used=estimated_video_stats_quota_used,
+        estimated_reply_quota_used=estimated_reply_quota_used,
+        video_stats_requests_attempted=video_stats_requests_attempted,
+        video_stats_status=video_stats_status,
+        video_stats_error=video_stats_error,
         estimated_quota_budget=validated["max_estimated_quota_units"],
         max_total_comment_pages=validated["max_total_comment_pages"],
         quota_budget_reached=quota_budget_reached,
@@ -907,10 +1293,11 @@ def run_detection_pipeline(
         quota_exhausted
         or rate_limited
         or summary["videosSkippedBudget"] > 0
+        or summary["videosLimitedByBudget"] > 0
         or summary["videosSkippedQuota"] > 0
         or summary["videosSkippedRateLimit"] > 0
         or invalid_video_ids_skipped > 0
-        or any(v["hasMoreComments"] or v["repeatedPageTokenDetected"] for v in video_entries)
+        or any(v["hasMoreComments"] is True or v["repeatedPageTokenDetected"] for v in video_entries)
     )
     execution_completed = not quota_exhausted and not rate_limited
     all_comments_retrieved = (
@@ -923,6 +1310,7 @@ def run_detection_pipeline(
         and summary["videosSkippedRateLimit"] == 0
         and summary["videosCommentsDisabled"] == 0
         and summary["videosUnavailable"] == 0
+        and summary["videosEmptyIncomplete"] == 0
         and all(v["isComplete"] for v in video_entries)
     )
 
@@ -949,10 +1337,17 @@ def run_detection_pipeline(
         )
     elif not all_comments_retrieved:
         pipeline_status = "ok"
-        message = (
-            "Pipeline execution completed, though some videos have additional "
-            "unfetched comments, disabled comments, or unavailable threads."
-        )
+        if summary["videosLimitedByBudget"] > 0:
+            message = (
+                "Pipeline execution completed; some videos were intentionally limited "
+                "by the configured local page/quota budget (replies not fetched)."
+            )
+        else:
+            message = (
+                "Pipeline execution completed, though some videos have additional "
+                "unfetched top-level comments, disabled comments, unavailable threads, "
+                "or unknown availability (replies not fetched)."
+            )
     else:
         pipeline_status = "ok"
         message = ""
@@ -964,7 +1359,27 @@ def run_detection_pipeline(
         "channelOptions": [],
         "summary": summary,
         "executionCompleted": execution_completed,
+        # Legacy aliases: top-level comment completeness only (replies are NOT fetched).
         "allCommentsRetrieved": all_comments_retrieved,
+        "allTopLevelCommentsRetrieved": all_comments_retrieved,
+                "retrievalScope": (
+            "top_level_comments_and_replies"
+            if include_replies
+            else "top_level_comments"
+        ),
+        "repliesRetrieved": any(
+            v.get("fetchedReplyCount", 0) > 0
+            for v in video_entries
+        ),
+        "allRepliesRetrieved": (
+            all(
+                result.get("allRepliesForParentRetrieved") is True
+                for video in video_entries
+                for result in video.get("replyResults", [])
+            )
+            if include_replies
+            else None
+        ),
         "partial": any_problem,
         "truncated": truncated,
         "isComplete": all_comments_retrieved,

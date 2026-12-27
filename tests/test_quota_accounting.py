@@ -102,7 +102,7 @@ class TestQuotaAccounting(unittest.TestCase):
                 FAKE_KEY,
                 keyword="test",
                 max_videos=2,
-                max_estimated_quota_units=102,
+                max_estimated_quota_units=103,
             )
 
         s = res["summary"]
@@ -112,8 +112,9 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertTrue(res["isComplete"])
         self.assertFalse(res["truncated"])
         self.assertEqual(s["estimatedSearchQuotaUsed"], 100)
+        self.assertEqual(s["estimatedVideoStatsQuotaUsed"], 1)
         self.assertEqual(s["estimatedCommentPagesAttempted"], 2)
-        self.assertEqual(s["estimatedQuotaUsed"], 102)
+        self.assertEqual(s["estimatedQuotaUsed"], 103)
         self.assertEqual(s["remainingEstimatedQuotaUnits"], 0)
         self.assertTrue(s["localQuotaBudgetConsumed"])
         self.assertFalse(s["workSkippedDueToBudget"])
@@ -137,7 +138,7 @@ class TestQuotaAccounting(unittest.TestCase):
                 FAKE_KEY,
                 keyword="test",
                 max_videos=3,
-                max_estimated_quota_units=102,
+                max_estimated_quota_units=103,
             )
 
         s = res["summary"]
@@ -153,7 +154,7 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertFalse(s["rateLimited"])
         self.assertEqual(s["videosProcessed"], 2)
         self.assertEqual(s["videosSkippedBudget"], 1)
-        self.assertEqual(s["estimatedQuotaUsed"], 102)
+        self.assertEqual(s["estimatedQuotaUsed"], 103)
         self.assertEqual(s["remainingEstimatedQuotaUnits"], 0)
 
     def test_failed_first_comment_request_counts_one_attempt_and_continues(self) -> None:
@@ -177,7 +178,7 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertEqual(res["videos"][1]["fetchedCommentCount"], 1)
         self.assertEqual(s["totalCommentPagesFetched"], 1)
         self.assertEqual(s["estimatedCommentPagesAttempted"], 2)
-        self.assertEqual(s["estimatedQuotaUsed"], 102)
+        self.assertEqual(s["estimatedQuotaUsed"], 103)
 
     def test_failure_after_successful_pagination_tracks_exact_pages_attempted(self) -> None:
         def fake_page(api_key, video_id, max_results, order, page_token):
@@ -221,8 +222,8 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertFalse(p_res["allCommentsRetrieved"])
         self.assertEqual(s["totalCommentPagesFetched"], 1)
         self.assertEqual(s["estimatedCommentPagesAttempted"], 2)
-        self.assertEqual(s["estimatedQuotaUsed"], 102)
-        self.assertEqual(s["remainingEstimatedQuotaUnits"], 8)
+        self.assertEqual(s["estimatedQuotaUsed"], 103)
+        self.assertEqual(s["remainingEstimatedQuotaUnits"], 7)
         self.assertEqual(p_res["videos"][0]["comments"][0]["commentText"], "മലയാളം f*** ok")
 
     def test_quota_exhaustion_stops_immediately_and_is_distinct_from_rate_limit(self) -> None:
@@ -264,7 +265,7 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertEqual(res["summary"]["videosSkippedRateLimit"], 0)
         self.assertEqual(res["summary"]["totalCommentsFetched"], 2)
         self.assertEqual(res["summary"]["estimatedCommentPagesAttempted"], 3)
-        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 103)
+        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 104)
         self.assertEqual(res["videos"][2]["commentStatus"], "skipped_quota_exceeded")
 
     def test_temporary_rate_limiting_stops_without_marking_daily_quota_exhausted(self) -> None:
@@ -293,7 +294,7 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertEqual(res["summary"]["videosSkippedQuota"], 0)
         self.assertEqual(res["summary"]["totalCommentsFetched"], 1)
         self.assertEqual(res["summary"]["estimatedCommentPagesAttempted"], 2)
-        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 102)
+        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 103)
         self.assertEqual(res["videos"][2]["commentStatus"], "skipped_rate_limited")
 
         buf = io.StringIO()
@@ -352,7 +353,7 @@ class TestQuotaAccounting(unittest.TestCase):
         self.assertEqual(s["totalCommentsFetched"], 2)
         self.assertEqual(s["totalCommentPagesFetched"], 2)
         self.assertEqual(s["estimatedCommentPagesAttempted"], 4)  # 1 + 2 + 1
-        self.assertEqual(s["estimatedQuotaUsed"], 104)
+        self.assertEqual(s["estimatedQuotaUsed"], 105)
         self.assertEqual(s["remainingCommentPages"], 1)
         self.assertEqual(res["videos"][0]["totalVideoComments"], None)
 
@@ -379,12 +380,12 @@ class TestQuotaAccounting(unittest.TestCase):
                 max_videos=2,
                 max_pages_per_video=4,
                 max_total_comment_pages=10,
-                max_estimated_quota_units=102,
+                max_estimated_quota_units=103,
             )
 
-        # Only 2 units remained after search=100, so V1 gets max_pages=2 and V2 is skipped.
+        # Only 2 comment units remained after search(100) + videos.list(1), so V1 gets max_pages=2 and V2 is skipped.
         self.assertEqual(observed_max_pages, [2])
-        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 102)
+        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 103)
         self.assertLessEqual(res["summary"]["estimatedQuotaUsed"], res["summary"]["estimatedQuotaBudget"])
         self.assertEqual(res["summary"]["videosSkippedBudget"], 1)
         self.assertTrue(res["summary"]["workSkippedDueToBudget"])
@@ -424,10 +425,13 @@ class TestQuotaAccounting(unittest.TestCase):
         per_video_sum = sum(v["estimatedCommentPagesAttempted"] for v in res["videos"])
         self.assertEqual(per_video_sum, 4)  # 2 + 1 + 1
         self.assertEqual(s["estimatedCommentPagesAttempted"], per_video_sum)
-        self.assertEqual(s["estimatedQuotaUsed"], s["estimatedSearchQuotaUsed"] + per_video_sum)
-        self.assertEqual(s["estimatedQuotaUsed"], 104)
+        self.assertEqual(
+            s["estimatedQuotaUsed"],
+            s["estimatedSearchQuotaUsed"] + s["estimatedVideoStatsQuotaUsed"] + per_video_sum,
+        )
+        self.assertEqual(s["estimatedQuotaUsed"], 105)
         self.assertFalse(res["allCommentsRetrieved"])
-        self.assertEqual(json.loads(json.dumps(res))["summary"]["estimatedQuotaUsed"], 104)
+        self.assertEqual(json.loads(json.dumps(res))["summary"]["estimatedQuotaUsed"], 105)
 
 
 if __name__ == "__main__":

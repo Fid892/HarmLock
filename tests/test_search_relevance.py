@@ -271,8 +271,11 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
         calls.clear()
         with patch.object(ys, "_api_get_json", side_effect=fake_handle):
             res_id = ys.search_videos(FAKE_KEY, channel_name=cid)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], ys.SEARCH_ENDPOINT)
+        # Explicit channel IDs are now verified via channels.list before search.list.
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], ys.CHANNELS_ENDPOINT)
+        self.assertEqual(calls[0][1]["id"], cid)
+        self.assertEqual(calls[1][0], ys.SEARCH_ENDPOINT)
         self.assertEqual(res_id["selectedChannel"]["channelId"], cid)
 
     def test_empty_search_results(self) -> None:
@@ -303,13 +306,13 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
                 keyword="education",
                 from_date="2026-01-01",
                 max_videos=2,
-                max_estimated_quota_units=101,
+                max_estimated_quota_units=102,
                 now_utc=FIXED_NOW,
             )
 
-        # Only 1 comment unit available: pipeline MUST pick the strong Malala match first!
+        # 100 (search) + 1 (videos.list) + 1 (comment) = 102: pipeline MUST pick strong Malala match first!
         self.assertEqual(fetched_order, ["vid00000002"])
-        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 101)
+        self.assertEqual(res["summary"]["estimatedQuotaUsed"], 102)
         self.assertEqual(res["summary"]["videosSkippedBudget"], 1)
         self.assertEqual(res["videos"][0]["metadataMatch"]["matchLevel"], "strong")
         self.assertEqual(res["videos"][0]["comments"][0]["commentText"], ml_comment)
@@ -321,11 +324,16 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
     def test_quota_and_future_date_regressions(self) -> None:
         with self.assertRaises(ValueError):
             ys.validate_search_inputs(keyword="test", from_date="2099-01-01", now_utc=FIXED_NOW)
+        # @handle and explicit channel ID require 101 units (1 verify + 100 video search).
         with self.assertRaises(ValueError):
-            pl.validate_pipeline_inputs(channel_name="News", max_estimated_quota_units=150)
+            pl.validate_pipeline_inputs(channel_name="@TEDx", max_estimated_quota_units=100)
+        with self.assertRaises(ValueError):
+            pl.validate_pipeline_inputs(channel_name="UC" + "a" * 22, max_estimated_quota_units=100)
         self.assertEqual(pl.estimate_search_quota_units(""), 100)
         self.assertEqual(pl.estimate_search_quota_units("@TEDx"), 101)
-        self.assertEqual(pl.estimate_search_quota_units("News"), 200)
+        self.assertEqual(pl.estimate_search_quota_units("UC" + "a" * 22), 101)
+        # Plain channel name runs candidate search only (100 units) until confirmed.
+        self.assertEqual(pl.estimate_search_quota_units("News"), 100)
         self.assertEqual(ys.sanitize_message(f"bad {FAKE_KEY}", FAKE_KEY), "bad [REDACTED]")
 
     def test_prevents_false_substring_matches_for_short_names(self) -> None:
@@ -431,6 +439,55 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
         )
         self.assertEqual(m_kw["matchLevel"], "not_applicable")
         self.assertEqual(m_kw["matchedKeywordTerms"], [])
+
+    def test_rejects_invisible_combining_and_joiner_only_person_names(self) -> None:
+        invalid_names = [
+            ("\u200b", "zero-width space"),
+            ("\u200c", "ZWNJ"),
+            ("\u200d", "ZWJ"),
+            ("\u200c\u200d\u200b\ufeff\u2060", "mixed invisible chars"),
+            ("\u0301\u0308", "Latin combining marks only"),
+            ("\u0d3e\u0d3f\u0d4d", "Malayalam vowel signs/virama only"),
+            ("\u200d\u0d4d!!!", "ZWJ + combining mark + punctuation"),
+            ("\u200b   ", "invisible char + spaces"),
+            ("   \t\n  ", "whitespace only"),
+            ("\u00a0\u2003", "Unicode spaces only"),
+        ]
+        for bad_name, label in invalid_names:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    ys.validate_search_inputs(person_name=bad_name)
+                with self.assertRaises(ValueError):
+                    pl.validate_pipeline_inputs(person_name=bad_name)
+
+        # Invalid non-empty invisible/combining person inputs rejected even WITH valid keyword/channel.
+        with patch.object(ys, "_api_get_json", side_effect=AssertionError("must not call API")):
+            for bad_name in ("\u200d", "\u200c\u200b", "\u0d3e\u0d4d", "\u0301", "\u200d!!!"):
+                with self.subTest(combined_bad=repr(bad_name)):
+                    with self.assertRaises(ValueError):
+                        ys.search_videos(FAKE_KEY, person_name=bad_name, keyword="education")
+                    with self.assertRaises(ValueError):
+                        ys.search_videos(FAKE_KEY, person_name=bad_name, channel_name="@TEDx")
+                    with self.assertRaises(ValueError):
+                        pl.run_detection_pipeline(FAKE_KEY, person_name=bad_name, keyword="education")
+
+    def test_preserves_valid_multilingual_names_with_marks_and_joiners(self) -> None:
+        valid_cases = [
+            "രാഹുൽ",
+            "രാഹുല\u0d4d\u200d",  # decomposed Malayalam chillu with virama + ZWJ
+            "Malala Yousafzai",
+            '"Malala Yousafzai"',
+            "enthada Rahul",  # Manglish
+            "مُحَمَّد",  # Arabic with diacritics (combining marks)
+            "فاطمة",  # Arabic
+            unicodedata.normalize("NFD", "José García"),  # accented Latin with combining marks
+            "007",  # numeric identifier
+        ]
+        for name in valid_cases:
+            with self.subTest(name=name):
+                validated = ys.validate_search_inputs(person_name=name)
+                # Legitimate combining marks and joiners are preserved unmodified.
+                self.assertEqual(validated["person_name"], name.strip())
 
 
 if __name__ == "__main__":

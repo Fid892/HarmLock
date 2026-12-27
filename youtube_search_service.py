@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 ENV_FILE = Path(__file__).resolve().parent / ".env.youtube.local"
 SEARCH_ENDPOINT = "https://www.googleapis.com/youtube/v3/search"
 CHANNELS_ENDPOINT = "https://www.googleapis.com/youtube/v3/channels"
+VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos"
 
 DEFAULT_MAX_RESULTS = 5
 MIN_RESULTS = 1
@@ -95,6 +96,7 @@ _MIN_MALAYALAM_STEM_LEN = 3
 
 VALID_MONITORING_MODES = ("from-date", "daily")
 CHANNEL_ID_PATTERN = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -268,9 +270,10 @@ def validate_search_inputs(
             f"Invalid monitoring mode '{clean_mode}'. Use 'from-date' or 'daily'."
         )
 
-    if clean_person and not _extract_terms(clean_person):
+    if clean_person and not _has_letter_or_number(clean_person):
         raise ValueError(
-            "Invalid person_name: please include letters or numbers, not punctuation only."
+            "Invalid person_name: please include at least one letter or number, "
+            "not invisible characters, combining marks, or punctuation only."
         )
 
     if clean_order not in VALID_SEARCH_ORDERS:
@@ -341,6 +344,12 @@ def _normalize_for_match(value: object) -> str:
         return ""
     normalized = unicodedata.normalize("NFC", text).casefold()
     return re.sub(r"\s+", " ", normalized)
+
+
+def _has_letter_or_number(value: object) -> bool:
+    """Return True if value contains at least one Unicode letter (L) or number (N)."""
+    text = _clean_text(value)
+    return any(unicodedata.category(ch)[0] in ("L", "N") for ch in text)
 
 
 def _is_word_char(ch: str) -> bool:
@@ -519,20 +528,64 @@ def evaluate_video_relevance(
     }
 
 
+def _parse_published_timestamp(value: object) -> float | None:
+    """Parse an ISO 8601 / RFC 3339 timestamp into a UTC epoch float.
+
+    Returns None for missing, blank, or invalid values without inventing dates.
+    """
+    text = _clean_text(value)
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.timestamp()
+
+
+def _sort_videos_by_date(videos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sort videos newest-first by publication date, keeping invalid dates last.
+
+    Uses ascending videoId as a deterministic tie-breaker when timestamps match
+    or when both dates are unavailable.
+    """
+
+    def date_sort_key(video: dict[str, Any]) -> tuple[int, float, str]:
+        ts = _parse_published_timestamp(video.get("publishedAt"))
+        vid = str(video.get("videoId", ""))
+        if ts is None:
+            return (1, 0.0, vid)
+        return (0, -ts, vid)
+
+    return sorted(videos, key=date_sort_key)
+
+
 def _rank_videos_by_metadata_match(
     videos: list[dict[str, Any]],
     person_name: str,
     keyword: str,
+    search_order: str = DEFAULT_SEARCH_ORDER,
 ) -> list[dict[str, Any]]:
-    """Attach transparent metadataMatch info and prioritize stronger matches.
+    """Attach transparent metadataMatch info and order videos as requested.
 
-    Python's sort is stable, so ties preserve YouTube's returned relevance order.
+    - search_order == "date": sort newest-first (missing/invalid dates last)
+      regardless of metadata match level, while preserving metadataMatch labels.
+    - search_order == "relevance": prioritize Strong -> Weak -> Uncertain when
+      person_name is provided (ties preserve YouTube's returned order).
     No video is ever discarded.
     """
     annotated: list[dict[str, Any]] = []
     for video in videos:
         match = evaluate_video_relevance(video, person_name=person_name, keyword=keyword)
         annotated.append({**video, "metadataMatch": match})
+
+    if search_order == "date":
+        return _sort_videos_by_date(annotated)
 
     if not _clean_text(person_name):
         return annotated
@@ -598,34 +651,130 @@ def build_published_after(
     return None
 
 
+def _require_optional_str(
+    mapping: dict[str, Any],
+    key: str,
+    context: str,
+    default: str = "",
+) -> str:
+    """Read an optional string field; raise invalidResponse on non-string wrong types."""
+    if key not in mapping or mapping[key] is None:
+        return default
+    value = mapping[key]
+    if not isinstance(value, str):
+        raise YouTubeSearchError(
+            f"Malformed YouTube API response during {context} ('{key}' must be a string).",
+            reason="invalidResponse",
+            stage=context,
+        )
+    return value
+
+
+def _require_dict_field(
+    mapping: dict[str, Any],
+    key: str,
+    context: str,
+    *,
+    required: bool = False,
+) -> dict[str, Any]:
+    """Read a nested object field; reject non-dict values cleanly."""
+    if key not in mapping or mapping[key] is None:
+        if required:
+            raise YouTubeSearchError(
+                f"Malformed YouTube API response during {context} (missing '{key}' object).",
+                reason="invalidResponse",
+                stage=context,
+            )
+        return {}
+    value = mapping[key]
+    if not isinstance(value, dict):
+        raise YouTubeSearchError(
+            f"Malformed YouTube API response during {context} ('{key}' must be an object).",
+            reason="invalidResponse",
+            stage=context,
+        )
+    return value
+
+
+CHANNEL_IDENTITY_DISCLAIMER = (
+    "Matching a channel name, handle, or ID does not verify the real-world "
+    "identity of its owner."
+)
+
+
+def _extract_thumbnail_url(snippet: dict[str, Any], context: str) -> str:
+    """Safely extract best available thumbnail URL without inventing missing values."""
+    thumbnails = _require_dict_field(snippet, "thumbnails", context, required=False)
+    for size_key in ("medium", "high", "default"):
+        thumb_obj = _require_dict_field(thumbnails, size_key, context, required=False)
+        url_value = _require_optional_str(thumb_obj, "url", context, "")
+        if url_value:
+            return url_value
+    return ""
+
+
 def _normalize_channel_from_search(item: dict[str, Any]) -> dict[str, str]:
-    """Normalize a channel result returned by search.list (type=channel)."""
-    channel_id = item.get("id", {}).get("channelId", "")
-    snippet = item.get("snippet", {})
-    title = html.unescape(snippet.get("channelTitle") or snippet.get("title") or "Unknown channel")
-    description = html.unescape(snippet.get("description", ""))
+    """Normalize and validate a channel result from search.list (type=channel)."""
+    if not isinstance(item, dict):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during channel_resolution (expected item object).",
+            reason="invalidResponse",
+            stage="channel_resolution",
+        )
+    id_obj = _require_dict_field(item, "id", "channel_resolution", required=True)
+    channel_id = _require_optional_str(id_obj, "channelId", "channel_resolution").strip()
+    if not is_channel_id(channel_id):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during channel_resolution (missing or invalid channelId).",
+            reason="invalidResponse",
+            stage="channel_resolution",
+        )
+
+    snippet = _require_dict_field(item, "snippet", "channel_resolution", required=False)
+    raw_title = (
+        _require_optional_str(snippet, "channelTitle", "channel_resolution", "")
+        or _require_optional_str(snippet, "title", "channel_resolution", "")
+    )
+    raw_desc = _require_optional_str(snippet, "description", "channel_resolution", "")
+    thumbnail_url = _extract_thumbnail_url(snippet, "channel_resolution")
     return {
         "channelId": channel_id,
-        "title": title,
+        "title": html.unescape(raw_title) if raw_title else "",
         "handle": "",
-        "description": description,
-        "url": f"https://www.youtube.com/channel/{channel_id}" if channel_id else "",
+        "description": html.unescape(raw_desc),
+        "thumbnailUrl": thumbnail_url,
+        "url": f"https://www.youtube.com/channel/{channel_id}",
     }
 
 
 def _normalize_channel_from_list(item: dict[str, Any]) -> dict[str, str]:
-    """Normalize a channel result returned by channels.list."""
-    channel_id = item.get("id", "")
-    snippet = item.get("snippet", {})
-    title = html.unescape(snippet.get("title", "Unknown channel"))
-    handle = snippet.get("customUrl", "")
-    description = html.unescape(snippet.get("description", ""))
+    """Normalize and validate a channel result from channels.list."""
+    if not isinstance(item, dict):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during channel_resolution (expected item object).",
+            reason="invalidResponse",
+            stage="channel_resolution",
+        )
+    channel_id = _require_optional_str(item, "id", "channel_resolution").strip()
+    if not is_channel_id(channel_id):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during channel_resolution (missing or invalid channel id).",
+            reason="invalidResponse",
+            stage="channel_resolution",
+        )
+
+    snippet = _require_dict_field(item, "snippet", "channel_resolution", required=False)
+    raw_title = _require_optional_str(snippet, "title", "channel_resolution", "")
+    handle = _require_optional_str(snippet, "customUrl", "channel_resolution", "")
+    raw_desc = _require_optional_str(snippet, "description", "channel_resolution", "")
+    thumbnail_url = _extract_thumbnail_url(snippet, "channel_resolution")
     return {
         "channelId": channel_id,
-        "title": title,
+        "title": html.unescape(raw_title) if raw_title else "",
         "handle": handle,
-        "description": description,
-        "url": f"https://www.youtube.com/channel/{channel_id}" if channel_id else "",
+        "description": html.unescape(raw_desc),
+        "thumbnailUrl": thumbnail_url,
+        "url": f"https://www.youtube.com/channel/{channel_id}",
     }
 
 
@@ -633,40 +782,42 @@ def select_channel_resolution(
     channel_query: str,
     candidates: list[dict[str, str]],
 ) -> dict[str, Any]:
-    """Decide whether channel candidates resolve uniquely or are ambiguous.
+    """Require explicit user confirmation for plain channel-name candidates.
 
     Rules:
     - 0 candidates -> not_found
-    - 1 candidate -> resolved
-    - Multiple candidates:
-        - Exactly 1 exact case-insensitive title match -> resolved
-        - 0 exact matches OR 2+ exact matches -> ambiguous (returns all options)
+    - 1 candidate  -> confirmation_required (never auto-selects by name)
+    - 2+ candidates -> ambiguous (never auto-selects even on unique exact title)
     """
+    _ = channel_query
     if not candidates:
         return {"status": "not_found", "channel": None, "options": []}
 
     if len(candidates) == 1:
-        return {"status": "resolved", "channel": candidates[0], "options": []}
-
-    target = channel_query.strip().lower()
-    exact_matches = [c for c in candidates if c.get("title", "").strip().lower() == target]
-    if len(exact_matches) == 1:
-        return {"status": "resolved", "channel": exact_matches[0], "options": []}
+        return {"status": "confirmation_required", "channel": None, "options": candidates}
 
     return {"status": "ambiguous", "channel": None, "options": candidates}
 
 
 def _extract_items_list(data: object, context: str) -> list[dict[str, Any]]:
-    """Validate that an API response payload is a dict with a list of items."""
+    """Validate that an API response payload is a dict with a list of item dicts.
+
+    Distinguishes genuine empty results ("items": []) from malformed responses
+    (missing "items", "items": null, non-list "items", or non-dict entries).
+    """
     if not isinstance(data, dict):
         raise YouTubeSearchError(
             f"Malformed YouTube API response during {context} (expected JSON object).",
             reason="invalidResponse",
             stage=context,
         )
-    raw_items = data.get("items")
-    if raw_items is None:
-        return []
+    if "items" not in data:
+        raise YouTubeSearchError(
+            f"Malformed YouTube API response during {context} (missing 'items' list).",
+            reason="invalidResponse",
+            stage=context,
+        )
+    raw_items = data["items"]
     if not isinstance(raw_items, list):
         raise YouTubeSearchError(
             f"Malformed YouTube API response during {context} (expected 'items' list).",
@@ -687,29 +838,43 @@ def resolve_channel(
     channel_input: str,
     max_options: int = DEFAULT_MAX_RESULTS,
 ) -> dict[str, Any]:
-    """Resolve a channel ID, @handle, or channel name into a YouTube channelId.
+    """Verify/resolve a channel ID, @handle, or plain channel name.
 
-    Quota cost:
-    - Raw UC... channel ID: 0 units
-    - @handle (channels.list forHandle): 1 unit
-    - Plain channel name (search.list type=channel): 100 units
+    Estimated quota cost:
+    - Explicit UC... channel ID (channels.list id=...): 1 unit
+    - Exact @handle (channels.list forHandle=...): 1 unit (no name-based fallback)
+    - Plain channel name (search.list type=channel): 100 units (always requires
+      explicit user confirmation with a channelId before searching videos)
     """
     clean = channel_input.strip()
     if not clean:
         return {"status": "not_found", "channel": None, "options": []}
 
     if is_channel_id(clean):
-        return {
-            "status": "resolved",
-            "channel": {
-                "channelId": clean,
-                "title": "",
-                "handle": "",
-                "description": "",
-                "url": f"https://www.youtube.com/channel/{clean}",
-            },
-            "options": [],
-        }
+        try:
+            data = _api_get_json(
+                CHANNELS_ENDPOINT,
+                {
+                    "part": "id,snippet",
+                    "id": clean,
+                },
+                api_key,
+            )
+            items = _extract_items_list(data, "channel_resolution")
+            candidates = [_normalize_channel_from_list(item) for item in items]
+        except YouTubeSearchError as exc:
+            raise YouTubeSearchError(
+                exc.message,
+                status_code=exc.status_code,
+                reason=exc.reason,
+                stage="channel_resolution",
+                estimated_quota_attempted=1,
+            ) from None
+        if len(candidates) == 1:
+            return {"status": "resolved", "channel": candidates[0], "options": []}
+        if not candidates:
+            return {"status": "not_found", "channel": None, "options": []}
+        return {"status": "ambiguous", "channel": None, "options": candidates}
 
     if clean.startswith("@"):
         try:
@@ -722,6 +887,7 @@ def resolve_channel(
                 api_key,
             )
             items = _extract_items_list(data, "channel_resolution")
+            candidates = [_normalize_channel_from_list(item) for item in items]
         except YouTubeSearchError as exc:
             raise YouTubeSearchError(
                 exc.message,
@@ -730,7 +896,6 @@ def resolve_channel(
                 stage="channel_resolution",
                 estimated_quota_attempted=1,
             ) from None
-        candidates = [_normalize_channel_from_list(item) for item in items]
         if len(candidates) == 1:
             return {"status": "resolved", "channel": candidates[0], "options": []}
         if not candidates:
@@ -749,6 +914,7 @@ def resolve_channel(
             api_key,
         )
         items = _extract_items_list(data, "channel_resolution")
+        candidates = [_normalize_channel_from_search(item) for item in items]
     except YouTubeSearchError as exc:
         raise YouTubeSearchError(
             exc.message,
@@ -757,31 +923,150 @@ def resolve_channel(
             stage="channel_resolution",
             estimated_quota_attempted=100,
         ) from None
-    candidates = [_normalize_channel_from_search(item) for item in items]
     return select_channel_resolution(clean, candidates)
 
 
 def normalize_video_item(item: dict[str, Any]) -> dict[str, Any]:
-    """Convert a raw YouTube search.list video item into a HarmLock-ready dict."""
-    video_id = item.get("id", {}).get("videoId", "")
-    snippet = item.get("snippet", {})
-    thumbnails = snippet.get("thumbnails", {})
-    thumbnail_url = (
-        thumbnails.get("medium", {}).get("url")
-        or thumbnails.get("high", {}).get("url")
-        or thumbnails.get("default", {}).get("url")
-        or ""
+    """Convert and validate a raw YouTube search.list video item."""
+    if not isinstance(item, dict):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during video_search (expected item object).",
+            reason="invalidResponse",
+            stage="video_search",
+        )
+    id_obj = _require_dict_field(item, "id", "video_search", required=True)
+    video_id = _require_optional_str(id_obj, "videoId", "video_search").strip()
+    if not VIDEO_ID_PATTERN.match(video_id):
+        raise YouTubeSearchError(
+            "Malformed YouTube API response during video_search (missing or invalid videoId).",
+            reason="invalidResponse",
+            stage="video_search",
+        )
+
+    snippet = _require_dict_field(item, "snippet", "video_search", required=False)
+    thumbnails = _require_dict_field(snippet, "thumbnails", "video_search", required=False)
+
+    thumbnail_url = ""
+    for size_key in ("medium", "high", "default"):
+        thumb_obj = _require_dict_field(thumbnails, size_key, "video_search", required=False)
+        url_value = _require_optional_str(thumb_obj, "url", "video_search", "")
+        if url_value:
+            thumbnail_url = url_value
+            break
+
+    raw_title = _require_optional_str(snippet, "title", "video_search", "") or "Untitled"
+    raw_description = _require_optional_str(snippet, "description", "video_search", "")
+    channel_id = _require_optional_str(snippet, "channelId", "video_search", "")
+    raw_channel = (
+        _require_optional_str(snippet, "channelTitle", "video_search", "")
+        or "Unknown channel"
+    )
+    published_at = (
+        _require_optional_str(snippet, "publishedAt", "video_search", "")
+        or "Unknown date"
     )
 
     return {
         "videoId": video_id,
-        "title": html.unescape(snippet.get("title", "Untitled")),
-        "description": html.unescape(snippet.get("description", "")),
-        "channelId": snippet.get("channelId", ""),
-        "channelName": html.unescape(snippet.get("channelTitle", "Unknown channel")),
-        "publishedAt": snippet.get("publishedAt", "Unknown date"),
-        "youtubeUrl": f"https://www.youtube.com/watch?v={video_id}" if video_id else "",
+        "title": html.unescape(raw_title),
+        "description": html.unescape(raw_description),
+        "channelId": channel_id,
+        "channelName": html.unescape(raw_channel),
+        "publishedAt": published_at,
+        "youtubeUrl": f"https://www.youtube.com/watch?v={video_id}",
         "thumbnailUrl": thumbnail_url,
+    }
+
+
+def _parse_optional_non_negative_int(value: object) -> int | None:
+    """Parse a non-negative integer statistic; return None if unavailable."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned.isdigit():
+            return int(cleaned)
+    return None
+
+
+def fetch_video_comment_counts(
+    api_key: str,
+    video_ids: list[str],
+) -> dict[str, Any]:
+    """Fetch statistics.commentCount for up to 50 videos per batched videos.list call.
+
+    Returns:
+    - counts: dict mapping videoId -> int | None (None when unavailable; never invented)
+    - requestsAttempted: number of videos.list API calls attempted (1 unit each)
+    """
+    if not api_key or not api_key.strip():
+        raise ValueError("A non-empty YouTube API key is required.")
+    clean_api_key = api_key.strip()
+
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+    for raw_id in video_ids:
+        vid = _clean_text(raw_id)
+        if VIDEO_ID_PATTERN.match(vid) and vid not in seen:
+            seen.add(vid)
+            unique_ids.append(vid)
+
+    if not unique_ids:
+        return {
+            "status": "ok",
+            "counts": {},
+            "requestsAttempted": 0,
+            "error": None,
+        }
+
+    counts: dict[str, int | None] = {vid: None for vid in unique_ids}
+    requests_attempted = 0
+
+    for start in range(0, len(unique_ids), MAX_ALLOWED_RESULTS):
+        batch = unique_ids[start : start + MAX_ALLOWED_RESULTS]
+        requests_attempted += 1
+        try:
+            data = _api_get_json(
+                VIDEOS_ENDPOINT,
+                {
+                    "part": "statistics",
+                    "id": ",".join(batch),
+                },
+                clean_api_key,
+            )
+            items = _extract_items_list(data, "video_statistics")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise YouTubeSearchError(
+                        "Malformed YouTube API response during video_statistics (expected item object).",
+                        reason="invalidResponse",
+                        stage="video_statistics",
+                    )
+                vid = _require_optional_str(item, "id", "video_statistics").strip()
+                if not VIDEO_ID_PATTERN.match(vid):
+                    raise YouTubeSearchError(
+                        "Malformed YouTube API response during video_statistics (invalid video id).",
+                        reason="invalidResponse",
+                        stage="video_statistics",
+                    )
+                stats = _require_dict_field(item, "statistics", "video_statistics", required=False)
+                counts[vid] = _parse_optional_non_negative_int(stats.get("commentCount"))
+        except YouTubeSearchError as exc:
+            raise YouTubeSearchError(
+                exc.message,
+                status_code=exc.status_code,
+                reason=exc.reason,
+                stage="video_statistics",
+                estimated_quota_attempted=requests_attempted,
+            ) from None
+
+    return {
+        "status": "ok",
+        "counts": counts,
+        "requestsAttempted": requests_attempted,
+        "error": None,
     }
 
 
@@ -804,8 +1089,9 @@ def search_videos(
 
     Returns a normalized result dictionary with status:
     - "ok": search completed (videos may be empty if no matches exist)
-    - "ambiguous_channel": multiple channels matched; channelOptions returned
-    - "channel_not_found": no YouTube channel matched channel_name
+    - "channel_confirmation_required": single plain-name candidate needs user confirmation
+    - "ambiguous_channel": multiple candidates need explicit user selection by channel ID
+    - "channel_not_found": explicit channel ID, @handle, or name returned no matches
     """
     validated = validate_search_inputs(
         person_name=person_name,
@@ -839,9 +1125,9 @@ def search_videos(
     selected_channel: dict[str, str] | None = None
     channel_lookup_quota = 0
     if validated["channel_name"]:
-        if validated["channel_name"].startswith("@"):
+        if validated["channel_name"].startswith("@") or is_channel_id(validated["channel_name"]):
             channel_lookup_quota = 1
-        elif not is_channel_id(validated["channel_name"]):
+        else:
             channel_lookup_quota = 100
         resolution = resolve_channel(clean_api_key, validated["channel_name"])
         if resolution["status"] == "not_found":
@@ -850,9 +1136,27 @@ def search_videos(
                 "query": query_meta,
                 "selectedChannel": None,
                 "channelOptions": [],
+                "requiresChannelConfirmation": False,
                 "totalResults": 0,
                 "videos": [],
-                "message": f"No YouTube channel found matching '{validated['channel_name']}'.",
+                "message": (
+                    f"No YouTube channel found matching '{validated['channel_name']}'."
+                ),
+            }
+        if resolution["status"] == "confirmation_required":
+            return {
+                "status": "channel_confirmation_required",
+                "query": query_meta,
+                "selectedChannel": None,
+                "channelOptions": resolution["options"],
+                "requiresChannelConfirmation": True,
+                "totalResults": 0,
+                "videos": [],
+                "message": (
+                    f"Found one candidate channel matching '{validated['channel_name']}'. "
+                    "Please confirm by re-running with its explicit channelId before searching videos. "
+                    f"{CHANNEL_IDENTITY_DISCLAIMER}"
+                ),
             }
         if resolution["status"] == "ambiguous":
             return {
@@ -860,11 +1164,13 @@ def search_videos(
                 "query": query_meta,
                 "selectedChannel": None,
                 "channelOptions": resolution["options"],
+                "requiresChannelConfirmation": True,
                 "totalResults": 0,
                 "videos": [],
                 "message": (
                     f"Multiple YouTube channels matched '{validated['channel_name']}'. "
-                    "Please choose a specific channel ID or @handle and search again."
+                    "Please select a channel by re-running with its explicit channelId. "
+                    f"{CHANNEL_IDENTITY_DISCLAIMER}"
                 ),
             }
         selected_channel = resolution["channel"]
@@ -885,6 +1191,7 @@ def search_videos(
     try:
         data = _api_get_json(SEARCH_ENDPOINT, params, clean_api_key)
         items = _extract_items_list(data, "video_search")
+        raw_videos = [normalize_video_item(item) for item in items]
     except YouTubeSearchError as exc:
         raise YouTubeSearchError(
             exc.message,
@@ -893,11 +1200,11 @@ def search_videos(
             stage="video_search",
             estimated_quota_attempted=channel_lookup_quota + 100,
         ) from None
-    raw_videos = [normalize_video_item(item) for item in items]
     videos = _rank_videos_by_metadata_match(
         raw_videos,
         person_name=validated["person_name"],
         keyword=validated["keyword"],
+        search_order=validated["search_order"],
     )
 
     return {

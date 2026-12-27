@@ -194,22 +194,37 @@ class TestSearchErrorHandling(unittest.TestCase):
         self.assertEqual(res_h_fail["summary"]["estimatedSearchQuotaUsed"], 1)
         self.assertEqual(res_h_fail["summary"]["estimatedQuotaUsed"], 1)
 
-        # 3. Plain channel name resolves (100), THEN video search fails (100) -> 200 units!
-        def plain_then_fail(endpoint, params, api_key):
+        # 3. Plain channel name returns candidate for confirmation ONLY (100 units, no video search).
+        def plain_returns_candidate(endpoint, params, api_key):
             if params.get("type") == "channel":
                 return {"items": [{"id": {"channelId": cid}, "snippet": {"channelTitle": "TEDx"}}]}
-            raise YouTubeSearchError("Server error", status_code=503, reason="backendError")
+            raise AssertionError("Must NOT run video search before channel confirmation!")
 
-        with patch.object(ys, "_api_get_json", side_effect=plain_then_fail), patch.object(
+        with patch.object(ys, "_api_get_json", side_effect=plain_returns_candidate), patch.object(
             pl, "fetch_video_comments", side_effect=AssertionError("must not fetch comments")
         ):
-            res_200 = pl.run_detection_pipeline(FAKE_KEY, channel_name="TEDx")
-        self.assertEqual(res_200["failureStage"], "video_search")
-        self.assertEqual(res_200["error"]["category"], "server_error")
-        self.assertEqual(res_200["summary"]["estimatedSearchQuotaUsed"], 200)
-        self.assertEqual(res_200["summary"]["estimatedQuotaUsed"], 200)
+            res_confirm = pl.run_detection_pipeline(FAKE_KEY, channel_name="TEDx")
+        self.assertEqual(res_confirm["status"], "channel_confirmation_required")
+        self.assertTrue(res_confirm["requiresChannelConfirmation"])
+        self.assertEqual(res_confirm["summary"]["estimatedSearchQuotaUsed"], 100)
+        self.assertEqual(res_confirm["summary"]["estimatedQuotaUsed"], 100)
 
-        # 4. @handle resolves (1), THEN video search fails (100) -> 101 units!
+        # 4. Explicit UC... ID verifies (1), THEN video search fails (100) -> 101 units!
+        def id_then_fail(endpoint, params, api_key):
+            if endpoint == ys.CHANNELS_ENDPOINT:
+                return {"items": [{"id": cid, "snippet": {"title": "TEDx", "customUrl": "@tedx"}}]}
+            raise YouTubeSearchError("Server error", status_code=503, reason="backendError")
+
+        with patch.object(ys, "_api_get_json", side_effect=id_then_fail), patch.object(
+            pl, "fetch_video_comments", side_effect=AssertionError("must not fetch comments")
+        ):
+            res_id_101 = pl.run_detection_pipeline(FAKE_KEY, channel_name=cid)
+        self.assertEqual(res_id_101["failureStage"], "video_search")
+        self.assertEqual(res_id_101["error"]["category"], "server_error")
+        self.assertEqual(res_id_101["summary"]["estimatedSearchQuotaUsed"], 101)
+        self.assertEqual(res_id_101["summary"]["estimatedQuotaUsed"], 101)
+
+        # 5. @handle resolves (1), THEN video search fails (100) -> 101 units!
         def handle_then_fail(endpoint, params, api_key):
             if endpoint == ys.CHANNELS_ENDPOINT:
                 return {"items": [{"id": cid, "snippet": {"title": "TEDx", "customUrl": "@tedx"}}]}
