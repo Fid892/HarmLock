@@ -120,6 +120,7 @@ export interface DetectedVideo {
 }
 
 export interface ReportEvidenceComment {
+  backendEvidenceId?: number;
   commentId: string;
   authorName: string;
   authorHandle: string;
@@ -129,6 +130,8 @@ export interface ReportEvidenceComment {
   severity: SeverityLevel;
   confidenceScore?: number;
   explanation?: string;
+  sha256Hash?: string;
+  isDemo?: boolean;
   moderationState?: string;
   actionTimestamp?: string;
   moderationHistoryNotes?: string[];
@@ -136,6 +139,9 @@ export interface ReportEvidenceComment {
 
 export interface CybercrimeReport {
   id: string;
+  backendReportId?: number;
+  backendIncidentId?: number;
+  isLive?: boolean;
   reportNumber: string;
   title: string;
   status: 'Draft' | 'Generated';

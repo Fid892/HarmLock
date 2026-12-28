@@ -27,7 +27,7 @@ RUN pip install --upgrade pip \
  && pip install --index-url "${TORCH_INDEX_URL}" "torch>=2.2.0" \
  && pip install -r requirements.txt
 
-COPY backend/__init__.py backend/database.py backend/models.py backend/schemas.py backend/security.py backend/auth_router.py backend/main.py backend/youtube_integration.py ./
+COPY backend/__init__.py backend/database.py backend/models.py backend/schemas.py backend/security.py backend/auth_router.py backend/evidence_reports_router.py backend/main.py backend/youtube_integration.py ./
 COPY backend/ml_service ./ml_service
 COPY youtube_search_service.py youtube_comment_service.py youtube_reply_service.py youtube_detection_pipeline.py ./
 

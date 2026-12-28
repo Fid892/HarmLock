@@ -1,5 +1,6 @@
-import React from 'react';
-import { Download, ExternalLink } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, Download, ExternalLink, Loader2, ShieldCheck } from 'lucide-react';
+import { downloadBackendReportPdf } from '../../services/evidenceReportService';
 import type { CybercrimeReport } from '../../types/harmlock';
 import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 import { SeverityBadge, StatusBadge } from '../ui/Badges';
@@ -8,53 +9,143 @@ import { ModalDialog } from '../ui/ModalDialog';
 interface ReportViewModalProps {
   report: CybercrimeReport | null;
   onClose: () => void;
+  loading?: boolean;
+  error?: string | null;
 }
 
-export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClose }) => {
+export const ReportViewModal: React.FC<ReportViewModalProps> = ({
+  report,
+  onClose,
+  loading = false,
+  error = null,
+}) => {
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  const handleDownloadPdf = async () => {
+    if (!report) return;
+    setPdfError(null);
+
+    if (report.isLive && report.backendReportId) {
+      setDownloadingPdf(true);
+      try {
+        const res = await downloadBackendReportPdf(report.backendReportId, report.reportNumber);
+        if (!res.ok) {
+          setPdfError(res.error || 'Could not download report PDF.');
+        }
+      } finally {
+        setDownloadingPdf(false);
+      }
+      return;
+    }
+
+    downloadCybercrimeReportPdf(report);
+  };
+
   return (
     <ModalDialog
-      open={Boolean(report)}
-      onClose={onClose}
+      open={Boolean(report) || loading || Boolean(error)}
+      onClose={() => {
+        setPdfError(null);
+        onClose();
+      }}
       wide
       title={report ? `${report.reportNumber} — ${report.title}` : 'Report Details'}
-      subtitle={report ? `Generated on ${report.generatedAt || report.lastEditedAt}` : undefined}
+      subtitle={
+        report
+          ? `${report.status === 'Generated' ? 'Generated' : 'Last updated'} on ${
+              report.generatedAt || report.lastEditedAt
+            }`
+          : undefined
+      }
       footer={
         report && (
           <>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                setPdfError(null);
+                onClose();
+              }}
               className="rounded-lg border border-[var(--hl-border-strong)] px-4 py-2 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
             >
               Close
             </button>
             <button
               type="button"
-              onClick={() => downloadCybercrimeReportPdf(report)}
-              className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              disabled={downloadingPdf || loading}
+              onClick={() => void handleDownloadPdf()}
+              className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65 disabled:cursor-not-allowed"
             >
-              <Download className="w-3.5 h-3.5" />
-              Download PDF
+              {downloadingPdf ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Downloading…
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  Download PDF
+                </>
+              )}
             </button>
           </>
         )
       }
     >
-      {report && (
+      {loading && (
+        <div className="py-8 flex items-center justify-center gap-2.5 text-xs text-[var(--hl-text-secondary)]">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--hl-accent-fg)]" />
+          Loading report details from backend…
+        </div>
+      )}
+
+      {!loading && error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] p-4 flex items-start gap-2.5 text-xs text-[var(--hl-danger-fg)]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {!loading && !error && report && (
         <div className="space-y-4 text-xs">
+          {pdfError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] px-3 py-2 text-xs text-[var(--hl-danger-fg)] flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{pdfError}</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={report.status} />
-            <SeverityBadge severity={report.highestSeverity} />
+            {!report.isLive && <SeverityBadge severity={report.highestSeverity} />}
+            {report.isLive && (
+              <span className="inline-flex items-center gap-1 rounded-full hl-pill-success px-2.5 py-0.5 text-[11px] font-semibold">
+                <ShieldCheck className="w-3 h-3" />
+                Live Backend Record
+              </span>
+            )}
           </div>
 
           <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-1.5">
             <div>
-              <span className="text-[var(--hl-text-secondary)]">Related Video:</span>{' '}
+              <span className="text-[var(--hl-text-secondary)]">
+                {report.isLive ? 'Incident:' : 'Related Video:'}
+              </span>{' '}
               <strong className="text-[var(--hl-text)]">{report.videoTitle}</strong>
             </div>
             <div>
-              <span className="text-[var(--hl-text-secondary)]">Channel:</span>{' '}
-              <span className="text-[var(--hl-text)]">{report.channelName}</span> • Published:{' '}
+              <span className="text-[var(--hl-text-secondary)]">
+                {report.isLive ? 'Evidence Count:' : 'Channel:'}
+              </span>{' '}
+              <span className="text-[var(--hl-text)]">{report.channelName}</span> •{' '}
+              {report.isLive ? 'Created:' : 'Published:'}{' '}
               <span className="text-[var(--hl-text)]">{report.videoPublishedAt}</span>
             </div>
             {report.videoUrl && (
@@ -62,10 +153,10 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
                 href={report.videoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
+                className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline break-all"
               >
                 {report.videoUrl}
-                <ExternalLink className="w-3 h-3" />
+                <ExternalLink className="w-3 h-3 shrink-0" />
               </a>
             )}
           </div>
@@ -74,7 +165,9 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] mb-1">
               Incident Summary
             </h3>
-            <p className="text-[var(--hl-text)] leading-relaxed">{report.incidentSummary}</p>
+            <p className="text-[var(--hl-text)] leading-relaxed">
+              {report.incidentSummary || 'No summary provided.'}
+            </p>
           </div>
 
           {report.userRemarks && (
@@ -90,51 +183,66 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({ report, onClos
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]">
               Preserved Harmful Comments ({report.selectedComments.length})
             </h3>
-            {report.selectedComments.map((item) => (
-              <div
-                key={item.commentId}
-                className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3 space-y-1"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[var(--hl-text)]">
-                    <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)] mr-1.5">
-                      {item.commentId}
-                    </span>
-                    {item.authorName} ({item.authorHandle}) • {item.publishedAt}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {item.confidenceScore !== undefined && (
-                      <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
-                        AI Confidence: {item.confidenceScore}% (Demo)
+            {report.selectedComments.length === 0 ? (
+              <p className="text-xs text-[var(--hl-text-muted)]">
+                No evidence items attached to this report yet.
+              </p>
+            ) : (
+              report.selectedComments.map((item) => (
+                <div
+                  key={`${item.backendEvidenceId ?? item.commentId}`}
+                  className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--hl-text)]">
+                      <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)] mr-1.5">
+                        {item.commentId}
                       </span>
-                    )}
-                    <SeverityBadge severity={item.severity} size="sm" />
-                  </div>
-                </div>
-                <p className="text-[var(--hl-text)]">&ldquo;{item.commentText}&rdquo;</p>
-                <p className="text-[11px] text-[var(--hl-accent-fg)]">
-                  AI Prediction (not verified fact): {item.classification}
-                </p>
-                {item.explanation && (
-                  <p className="text-[11px] text-[var(--hl-text-muted)]">
-                    Detection Reason: {item.explanation}
-                  </p>
-                )}
-                {(item.moderationState || (item.moderationHistoryNotes && item.moderationHistoryNotes.length > 0)) && (
-                  <div className="mt-1.5 pt-1.5 border-t border-[var(--hl-border)]/60 text-[11px] text-[var(--hl-text-secondary)] space-y-0.5">
-                    <div>
-                      <strong>Moderation Status (Demo):</strong> {item.moderationState || 'Recorded'}
-                      {item.actionTimestamp ? ` • ${item.actionTimestamp}` : ''}
+                      {item.authorName}
+                      {!report.isLive ? ` (${item.authorHandle})` : ''} • {item.publishedAt}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {item.confidenceScore !== undefined && (
+                        <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
+                          AI Confidence: {item.confidenceScore}% (Demo)
+                        </span>
+                      )}
+                      {!report.isLive && <SeverityBadge severity={item.severity} size="sm" />}
                     </div>
-                    {item.moderationHistoryNotes?.map((note, idx) => (
-                      <div key={idx} className="text-[var(--hl-text-muted)]">
-                        • {note}
-                      </div>
-                    ))}
                   </div>
-                )}
-              </div>
-            ))}
+                  <p className="text-[var(--hl-text)]">&ldquo;{item.commentText}&rdquo;</p>
+                  {item.sha256Hash ? (
+                    <p className="text-[11px] font-mono-code text-[var(--hl-text-secondary)] break-all">
+                      SHA-256: {item.sha256Hash}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-[var(--hl-accent-fg)]">
+                      AI Prediction (not verified fact): {item.classification}
+                    </p>
+                  )}
+                  {item.explanation && (
+                    <p className="text-[11px] text-[var(--hl-text-muted)]">
+                      Detection Reason: {item.explanation}
+                    </p>
+                  )}
+                  {(item.moderationState ||
+                    (item.moderationHistoryNotes && item.moderationHistoryNotes.length > 0)) && (
+                    <div className="mt-1.5 pt-1.5 border-t border-[var(--hl-border)]/60 text-[11px] text-[var(--hl-text-secondary)] space-y-0.5">
+                      <div>
+                        <strong>Moderation Status (Demo):</strong>{' '}
+                        {item.moderationState || 'Recorded'}
+                        {item.actionTimestamp ? ` • ${item.actionTimestamp}` : ''}
+                      </div>
+                      {item.moderationHistoryNotes?.map((note, idx) => (
+                        <div key={idx} className="text-[var(--hl-text-muted)]">
+                          • {note}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

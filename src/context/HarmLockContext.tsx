@@ -18,6 +18,11 @@ import {
   registerUser,
   type BackendUser,
 } from '../services/authService';
+import {
+  deleteReportApi,
+  listReports,
+  mapBackendReportToUi,
+} from '../services/evidenceReportService';
 import { evaluateCommentPolicy } from '../services/moderationEngine';
 import {
   executeCommentModerationAction,
@@ -108,12 +113,17 @@ interface HarmLockContextValue {
   videos: DetectedVideo[];
   comments: VideoCommentItem[];
   reports: CybercrimeReport[];
+  reportsLoading: boolean;
+  reportsError: string | null;
+  refreshReports: () => Promise<void>;
+  upsertLocalReport: (report: CybercrimeReport) => void;
   saveReportDraft: (report: Omit<CybercrimeReport, 'id' | 'reportNumber' | 'lastEditedAt'> & { id?: string }) => CybercrimeReport;
   generateFinalReport: (report: Omit<CybercrimeReport, 'id' | 'reportNumber' | 'lastEditedAt' | 'generatedAt'> & { id?: string }) => CybercrimeReport;
   deleteReport: (id: string) => void;
+  deleteBackendReport: (report: CybercrimeReport) => Promise<{ ok: boolean; error?: string }>;
 
   evidenceModal: EvidenceModalState;
-  openEvidenceModalForVideo: (video: DetectedVideo) => void;
+  openEvidenceModalForVideo: (video?: DetectedVideo) => void;
   openEvidenceModalForDraft: (draft: CybercrimeReport) => void;
   closeEvidenceModal: () => void;
 
@@ -240,8 +250,10 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     INITIAL_MODERATION_HISTORY
   );
   const [reports, setReports] = useState<CybercrimeReport[]>(() =>
-    loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
+    isLiveBackendConfigured() ? [] : loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
   );
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
 
   const [evidenceModal, setEvidenceModal] = useState<EvidenceModalState>({ open: false });
 
@@ -267,8 +279,45 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [monitoredIncidents]);
 
   useEffect(() => {
-    saveStoredJson(STORAGE_KEYS.reports, reports);
+    if (!isLiveBackendConfigured()) {
+      saveStoredJson(STORAGE_KEYS.reports, reports);
+    }
   }, [reports]);
+
+  const refreshReports = useCallback(async () => {
+    if (!isLiveBackendConfigured() || !isAuthenticated) return;
+    setReportsLoading(true);
+    setReportsError(null);
+    try {
+      const res = await listReports();
+      if (!res.ok || !res.data) {
+        setReportsError(res.error || 'Failed to load reports from the backend.');
+        return;
+      }
+      setReports(res.data.map(mapBackendReportToUi));
+    } finally {
+      setReportsLoading(false);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isLiveBackendConfigured() && isAuthenticated) {
+      void refreshReports();
+    } else if (isLiveBackendConfigured() && !isAuthenticated) {
+      setReports([]);
+      setReportsError(null);
+    }
+  }, [isAuthenticated, refreshReports]);
+
+  const upsertLocalReport = useCallback((report: CybercrimeReport) => {
+    setReports((prev) => {
+      const idx = prev.findIndex((r) => r.id === report.id);
+      if (idx === -1) return [report, ...prev];
+      const next = [...prev];
+      next[idx] = report;
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     saveStoredJson(STORAGE_KEYS.youtubeDemoChannel, youtubeChannel);
@@ -600,7 +649,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
   }, [pushToast]);
 
-  const openEvidenceModalForVideo = useCallback((video: DetectedVideo) => {
+  const openEvidenceModalForVideo = useCallback((video?: DetectedVideo) => {
     setEvidenceModal({ open: true, video });
   }, []);
 
@@ -738,6 +787,32 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     },
     [pushToast]
+  );
+
+  const deleteBackendReport = useCallback(
+    async (report: CybercrimeReport): Promise<{ ok: boolean; error?: string }> => {
+      if (!report.backendReportId) {
+        deleteReport(report.id);
+        return { ok: true };
+      }
+      const res = await deleteReportApi(report.backendReportId);
+      if (!res.ok) {
+        pushToast({
+          variant: 'error',
+          title: 'Could not delete report',
+          description: res.error || 'The backend rejected the delete request.',
+        });
+        return { ok: false, error: res.error };
+      }
+      setReports((prev) => prev.filter((r) => r.id !== report.id));
+      pushToast({
+        variant: 'info',
+        title: 'Report deleted',
+        description: `"${report.title}" was deleted from the backend.`,
+      });
+      return { ok: true };
+    },
+    [deleteReport, pushToast]
   );
 
   const beginYouTubeOAuth = useCallback(async () => {
@@ -1113,9 +1188,14 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         videos,
         comments,
         reports,
+        reportsLoading,
+        reportsError,
+        refreshReports,
+        upsertLocalReport,
         saveReportDraft,
         generateFinalReport,
         deleteReport,
+        deleteBackendReport,
         evidenceModal,
         openEvidenceModalForVideo,
         openEvidenceModalForDraft,

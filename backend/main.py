@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 if __package__:
     from .auth_router import is_email_delivery_configured, router as auth_router
     from .database import Base, engine, get_database_backend, get_db
+    from .evidence_reports_router import router as evidence_reports_router
     from . import models  # noqa: F401 - register SQLAlchemy models before create_all
     from .ml_service.inference import ModelLoadError, get_predictor
     from .youtube_integration import (
@@ -23,6 +24,7 @@ if __package__:
 else:
     from auth_router import is_email_delivery_configured, router as auth_router
     from database import Base, engine, get_database_backend, get_db
+    from evidence_reports_router import router as evidence_reports_router
     import models  # noqa: F401 - register SQLAlchemy models before create_all
     from ml_service.inference import ModelLoadError, get_predictor
     from youtube_integration import (
@@ -110,6 +112,9 @@ app.add_middleware(
 
 # Register real authentication endpoints under /api/auth
 app.include_router(auth_router)
+
+# Register authenticated evidence and cybercrime report endpoints under /api
+app.include_router(evidence_reports_router)
 
 
 @app.get("/", tags=["Health"])

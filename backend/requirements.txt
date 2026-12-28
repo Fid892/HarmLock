@@ -22,6 +22,9 @@ uvicorn==0.58.0
 pydantic[email]>=2.10.0
 argon2-cffi>=23.1.0
 
+# Evidence & cybercrime report PDF generation
+reportlab>=4.2.0
+
 # ML inference dependencies (XLM-RoBERTa + BiLSTM)
 # Weights are stored outside Git and configured via HARMLOCK_MODEL_PATH.
 torch>=2.2.0

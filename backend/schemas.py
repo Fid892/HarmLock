@@ -1,10 +1,12 @@
 import re
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 UserRoleLiteral = Literal["normal", "creator"]
+ReportStatusLiteral = Literal["Draft", "Generated"]
 
 
 class RegisterRequest(BaseModel):
@@ -109,3 +111,168 @@ class MessageResponse(BaseModel):
 class ForgotPasswordResponse(BaseModel):
     email_configured: bool
     message: str
+
+
+def _validate_http_url(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Video URL must not be empty.")
+    if len(cleaned) > 2048:
+        raise ValueError("Video URL must be at most 2048 characters long.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Video URL must be a valid http:// or https:// URL.")
+    return cleaned
+
+
+class IncidentCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Incident title must not be empty.")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class IncidentResponse(BaseModel):
+    id: int
+    title: str
+    description: str | None
+    status: str
+    created_at: datetime
+    evidence_count: int = 0
+
+
+class EvidenceCreate(BaseModel):
+    incident_id: int = Field(..., gt=0)
+    comment_id: str = Field(..., min_length=1, max_length=255)
+    comment_text: str = Field(..., min_length=1, max_length=10000)
+    author_handle: str = Field(..., min_length=1, max_length=255)
+    video_url: str = Field(..., min_length=1, max_length=2048)
+    is_demo: bool = False
+
+    @field_validator("comment_id")
+    @classmethod
+    def validate_comment_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Comment ID must not be empty.")
+        return cleaned
+
+    @field_validator("comment_text")
+    @classmethod
+    def validate_comment_text(cls, value: str) -> str:
+        # Preserve exact original comment text bytes for SHA-256 hashing; only reject blank input.
+        if not value or not value.strip():
+            raise ValueError("Comment text must not be empty.")
+        return value
+
+    @field_validator("author_handle")
+    @classmethod
+    def validate_author_handle(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Author handle must not be empty.")
+        return cleaned
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_video_url(cls, value: str) -> str:
+        return _validate_http_url(value)
+
+
+class EvidenceResponse(BaseModel):
+    id: int
+    incident_id: int
+    comment_id: str | None
+    comment_text: str
+    author_handle: str | None
+    video_url: str
+    captured_at: datetime
+    sha256_hash: str
+    is_demo: bool
+
+
+class ReportCreate(BaseModel):
+    incident_id: int = Field(..., gt=0)
+    title: str = Field(..., min_length=1, max_length=255)
+    summary: str = Field(default="", max_length=10000)
+    remarks: str = Field(default="", max_length=10000)
+    status: ReportStatusLiteral = "Generated"
+    evidence_ids: list[int] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Report title must not be empty.")
+        return cleaned
+
+    @field_validator("evidence_ids")
+    @classmethod
+    def validate_evidence_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None:
+            for item in value:
+                if item <= 0:
+                    raise ValueError("Evidence IDs must be positive integers.")
+        return value
+
+
+class ReportUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    summary: str | None = Field(default=None, max_length=10000)
+    remarks: str | None = Field(default=None, max_length=10000)
+    status: ReportStatusLiteral | None = None
+    evidence_ids: list[int] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Report title must not be empty.")
+        return cleaned
+
+    @field_validator("evidence_ids")
+    @classmethod
+    def validate_evidence_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None:
+            for item in value:
+                if item <= 0:
+                    raise ValueError("Evidence IDs must be positive integers.")
+        return value
+
+
+class ReportSummaryResponse(BaseModel):
+    report_id: int
+    report_number: str
+    incident_id: int
+    incident_title: str
+    title: str
+    summary: str
+    remarks: str
+    status: str
+    evidence_count: int
+    video_url: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReportDetailResponse(ReportSummaryResponse):
+    incident_description: str | None = None
+    evidence: list[EvidenceResponse]
