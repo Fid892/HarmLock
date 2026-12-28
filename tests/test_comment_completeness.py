@@ -85,6 +85,24 @@ def _comment_dict(cid: str, video_id: str = V1, text: str = ML_TEXT, replies: in
 
 
 class TestCommentCompleteness(unittest.TestCase):
+    def setUp(self):
+        def fake_statistics(api_key, video_ids):
+            return {
+                "counts": {
+                    video_id: None
+                    for video_id in video_ids
+                },
+                "requestsAttempted": 1,
+            }
+
+        stats_patch = patch.object(
+            pl,
+            "fetch_video_comment_counts",
+            side_effect=fake_statistics,
+        )
+        stats_patch.start()
+        self.addCleanup(stats_patch.stop)
+
     def test_complete_top_level_retrieval_distinguishes_replies_not_fetched(self) -> None:
         with patch.object(
             yc, "_api_get_json", return_value={"items": [_thread("c1", V1, ML_TEXT, replies=5)]}

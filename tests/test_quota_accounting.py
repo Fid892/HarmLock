@@ -90,6 +90,24 @@ def _ok_comment_res(
 
 
 class TestQuotaAccounting(unittest.TestCase):
+    def setUp(self):
+        def fake_statistics(api_key, video_ids):
+            return {
+                "counts": {
+                    video_id: None
+                    for video_id in video_ids
+                },
+                "requestsAttempted": 1,
+            }
+
+        stats_patch = patch.object(
+            pl,
+            "fetch_video_comment_counts",
+            side_effect=fake_statistics,
+        )
+        stats_patch.start()
+        self.addCleanup(stats_patch.stop)
+
     def test_exact_budget_consumption_is_complete_when_no_work_skipped(self) -> None:
         with patch.object(pl, "search_videos", return_value=_search_ok([_video(V1), _video(V2)])), patch.object(
             pl,

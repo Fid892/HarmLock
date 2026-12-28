@@ -5,7 +5,8 @@ modifying either service. Independent of FastAPI, databases, frontend UI,
 and ML inference.
 
 Completeness semantics:
-- retrievalScope is always "top_level_comments" and repliesRetrieved is False.
+- retrievalScope describes whether optional replies were requested.
+- allRepliesRetrieved refers only to replies of fetched top-level comments.
 - Use allTopLevelCommentsRetrieved (and per-video allTopLevelCommentsRetrieved /
   startedFromBeginning / limitedByBudget / hasMoreComments) for explicit
   completeness checks.
@@ -375,7 +376,7 @@ def _build_video_entry(
         "limitedByBudget": limited_by_budget,
         "nextPageToken": next_page_token,
         "partial": partial,
-        # Legacy alias: top-level completeness only (replies are NOT fetched).
+        # Legacy alias: top-level completeness only (reply completeness is separate).
         "isComplete": is_complete,
         "repeatedPageTokenDetected": repeated_page_token_detected,
         "mlClassificationStatus": "pending",
@@ -581,7 +582,7 @@ def _fetch_replies_with_budget(
             "error": None,
         }
 
-    return fetch_parent_replies(
+    result = fetch_parent_replies(
         api_key=api_key,
         video_id=video_id,
         parent_comment_id=parent_comment_id,
@@ -590,6 +591,11 @@ def _fetch_replies_with_budget(
         max_replies=max_replies,
         max_quota_units=allowed_pages,
     )
+    if (allowed_pages < max_pages
+        and result.get("stopReason") == "page_limit"
+        and result.get("allRepliesForParentRetrieved") is not True):
+        result["limitedByBudget"] = True
+    return result
 def _collect_video_replies(
     api_key,
     video_entries,
@@ -798,7 +804,8 @@ def run_detection_pipeline(
             "executionCompleted": False,
             "allCommentsRetrieved": False,
             "allTopLevelCommentsRetrieved": False,
-            "retrievalScope": "top_level_comments",
+            "retrievalScope": ("top_level_comments_and_replies" if include_replies else "top_level_comments"),
+            "allRepliesRetrieved": None,
             "repliesRetrieved": False,
             "partial": False,
             "truncated": False,
@@ -865,7 +872,8 @@ def run_detection_pipeline(
             "executionCompleted": True,
             "allCommentsRetrieved": False,
             "allTopLevelCommentsRetrieved": False,
-            "retrievalScope": "top_level_comments",
+            "retrievalScope": ("top_level_comments_and_replies" if include_replies else "top_level_comments"),
+            "allRepliesRetrieved": None,
             "repliesRetrieved": False,
             "partial": False,
             "truncated": False,
@@ -921,7 +929,8 @@ def run_detection_pipeline(
             "executionCompleted": True,
             "allCommentsRetrieved": all_retrieved,
             "allTopLevelCommentsRetrieved": all_retrieved,
-            "retrievalScope": "top_level_comments",
+            "retrievalScope": ("top_level_comments_and_replies" if include_replies else "top_level_comments"),
+            "allRepliesRetrieved": all_retrieved if include_replies else None,
             "repliesRetrieved": False,
             "partial": False,
             "truncated": invalid_video_ids_skipped > 0,
@@ -1222,7 +1231,7 @@ def run_detection_pipeline(
                 message=comment_result.get("message", ""),
             )
         )
-        reply_collection_summary = {
+    reply_collection_summary = {
         "totalRepliesFetched": 0,
         "replyPagesAttempted": 0,
         "remainingEstimatedQuotaUnits": max(
@@ -1280,7 +1289,41 @@ def run_detection_pipeline(
         rate_limited=rate_limited,
     )
 
+    reply_results = [
+        result for video in video_entries
+        for result in video.get("replyResults", [])
+    ]
+    reply_problem = any(
+        result.get("status") != "ok"
+        or result.get("partial")
+        or result.get("error") is not None
+        or result.get("limitedByBudget")
+        or result.get("repeatedPageTokenDetected")
+        for result in reply_results
+    )
+    replies_incomplete = any(
+        result.get("allRepliesForParentRetrieved") is not True
+        for result in reply_results
+    )
+    summary["replyParentsIncomplete"] = sum(
+        result.get("allRepliesForParentRetrieved") is not True
+        for result in reply_results
+    )
+    summary["workSkippedDueToBudget"] = (
+        summary["workSkippedDueToBudget"]
+        or video_stats_status == "skipped_budget_limit"
+        or any(result.get("limitedByBudget") for result in reply_results)
+    )
+    if stop_error_info is None:
+        stop_error_info = next(
+            (result.get("error") for result in reply_results
+             if result.get("quotaExceeded") or result.get("rateLimited")),
+            None,
+        )
     any_problem = (
+        reply_problem
+        or video_stats_status in ("failed", "skipped_budget_limit")
+        or
         summary["videosPartial"] > 0
         or summary["videosFailed"] > 0
         or summary["videosSkippedBudget"] > 0
@@ -1290,7 +1333,8 @@ def run_detection_pipeline(
         or rate_limited
     )
     truncated = (
-        quota_exhausted
+        replies_incomplete
+        or quota_exhausted
         or rate_limited
         or summary["videosSkippedBudget"] > 0
         or summary["videosLimitedByBudget"] > 0
@@ -1301,8 +1345,7 @@ def run_detection_pipeline(
     )
     execution_completed = not quota_exhausted and not rate_limited
     all_comments_retrieved = (
-        execution_completed
-        and invalid_video_ids_skipped == 0
+        invalid_video_ids_skipped == 0
         and summary["videosPartial"] == 0
         and summary["videosFailed"] == 0
         and summary["videosSkippedBudget"] == 0
@@ -1340,17 +1383,27 @@ def run_detection_pipeline(
         if summary["videosLimitedByBudget"] > 0:
             message = (
                 "Pipeline execution completed; some videos were intentionally limited "
-                "by the configured local page/quota budget (replies not fetched)."
+                "by the configured local page/quota budget."
             )
         else:
             message = (
                 "Pipeline execution completed, though some videos have additional "
                 "unfetched top-level comments, disabled comments, unavailable threads, "
-                "or unknown availability (replies not fetched)."
+                "or unknown availability."
             )
     else:
         pipeline_status = "ok"
         message = ""
+
+    if include_replies:
+        if replies_incomplete:
+            message = (message + " Some replies of fetched comments were not retrieved.").strip()
+        elif reply_results:
+            message = (message + " Replies of fetched comments were retrieved.").strip()
+    elif message:
+        message += " Replies were not requested."
+    if video_stats_status == "failed":
+        message = (message + " Video statistics retrieval failed.").strip()
 
     return {
         "status": pipeline_status,
@@ -1359,10 +1412,10 @@ def run_detection_pipeline(
         "channelOptions": [],
         "summary": summary,
         "executionCompleted": execution_completed,
-        # Legacy aliases: top-level comment completeness only (replies are NOT fetched).
+        # Legacy aliases: top-level comment completeness only (reply completeness is separate).
         "allCommentsRetrieved": all_comments_retrieved,
         "allTopLevelCommentsRetrieved": all_comments_retrieved,
-                "retrievalScope": (
+        "retrievalScope": (
             "top_level_comments_and_replies"
             if include_replies
             else "top_level_comments"

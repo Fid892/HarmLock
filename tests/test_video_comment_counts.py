@@ -197,7 +197,9 @@ class TestVideoCommentCounts(unittest.TestCase):
         ):
             res = pl.run_detection_pipeline(FAKE_KEY, keyword="statsfail", max_videos=1)
 
-        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["status"], "partial")
+        self.assertTrue(res["partial"])
+        self.assertTrue(res["allTopLevelCommentsRetrieved"])
         self.assertTrue(res["executionCompleted"])
         self.assertEqual(res["summary"]["videoStatsStatus"], "failed")
         self.assertEqual(res["summary"]["estimatedVideoStatsQuotaUsed"], 1)
