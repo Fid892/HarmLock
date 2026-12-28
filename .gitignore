@@ -39,6 +39,11 @@ htmlcov/
 *.onnx
 *.bin
 *.safetensors
+*.ckpt
+sentencepiece.bpe.model
+backend/models/
+backend/tokenizer/
+**/best_model.pt
 
 # Editor & OS files
 .vscode/*
@@ -46,3 +51,7 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Allow safe environment templates
+!.env.example
+!**/.env.example

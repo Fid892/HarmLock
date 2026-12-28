@@ -1,0 +1,101 @@
+
+import logging
+from typing import Dict, Literal
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from database import get_db
+from ml_service.inference import ModelLoadError, get_predictor
+
+logger = logging.getLogger(__name__)
+
+SeverityLabel = Literal["Neither", "Low", "Moderate", "Severe"]
+
+
+class MLPredictRequest(BaseModel):
+    text: str = Field(..., max_length=5000, description="Comment text to classify")
+
+    @field_validator("text")
+    @classmethod
+    def validate_non_empty_text(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("Comment text must not be empty.")
+        return value
+
+
+class MLPredictResponse(BaseModel):
+    success: bool = True
+    severity: SeverityLabel
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    probabilities: Dict[SeverityLabel, float]
+
+
+app = FastAPI(
+    title="HarmLock API",
+    description="Backend API for HarmLock Cyberbullying Detection System",
+    version="1.0.0"
+)
+
+# Allow the React frontend to communicate with the backend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.get("/")
+def root():
+    return {
+        "message": "Welcome to HarmLock Backend"
+    }
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok"
+    }
+
+@app.get("/health/db")
+def database_health_check(db: Session = Depends(get_db)):
+    try:
+        db_name = db.execute(text("SELECT current_database()")).scalar_one()
+        return {
+            "status": "ok",
+            "database": "connected",
+            "database_name": db_name
+        }
+    except (SQLAlchemyError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Database connection failed. Check backend/.env settings and ensure PostgreSQL is running."
+        ) from exc
+
+
+@app.get("/api/ml/status")
+def ml_model_status():
+    """Report non-sensitive readiness metadata for the HarmLock ML classifier."""
+    return get_predictor().get_status()
+
+
+@app.post("/api/ml/predict", response_model=MLPredictResponse)
+def predict_comment_severity(payload: MLPredictRequest):
+    """Classify a single comment into Neither, Low, Moderate, or Severe (advisory)."""
+    try:
+        return get_predictor().predict(payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ModelLoadError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during ML severity prediction.")
+        raise HTTPException(
+            status_code=500,
+            detail="ML inference failed due to an unexpected server error."
+        ) from exc
