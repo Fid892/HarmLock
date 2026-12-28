@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   EyeOff,
   FileText,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
   Monitor,
@@ -20,6 +22,8 @@ import { CyberBackground } from '../../components/graphics/CyberBackground';
 import { SecurityAssurancePill } from '../../components/ui/Primitives';
 import { YouTubeOAuthWorkspace } from '../../components/youtube-oauth/YouTubeOAuthWorkspace';
 import { useHarmLock } from '../../context/HarmLockContext';
+import { isLiveBackendConfigured } from '../../services/apiClient';
+import { requestPasswordReset } from '../../services/authService';
 import type { UserRole } from '../../types/harmlock';
 
 export const AuthExperience: React.FC = () => {
@@ -31,11 +35,15 @@ export const AuthExperience: React.FC = () => {
     pushToast,
   } = useHarmLock();
 
-  // Login form state
-  const [loginEmail, setLoginEmail] = useState('elena.vance@harmlock-sec.edu');
-  const [loginPassword, setLoginPassword] = useState('HarmLock#2026');
+  const isLive = isLiveBackendConfigured();
+
+  // Login form state (never pre-fill demo credentials when live auth is enabled)
+  const [loginEmail, setLoginEmail] = useState(isLive ? '' : 'elena.vance@harmlock-sec.edu');
+  const [loginPassword, setLoginPassword] = useState(isLive ? '' : 'HarmLock#2026');
   const [showLoginPwd, setShowLoginPwd] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState('');
 
   // Register form state
   const [regName, setRegName] = useState('');
@@ -45,26 +53,43 @@ export const AuthExperience: React.FC = () => {
   const [showRegPwd, setShowRegPwd] = useState(false);
   const [regRole, setRegRole] = useState<UserRole>('normal');
   const [regPwdError, setRegPwdError] = useState('');
+  const [regError, setRegError] = useState('');
+  const [regSubmitting, setRegSubmitting] = useState(false);
 
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSent, setForgotSent] = useState(false);
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotNotice, setForgotNotice] = useState('');
+  const [forgotIsUnavailable, setForgotIsUnavailable] = useState(false);
 
   // Google / Onboarding email
-  const [pendingGoogleEmail, setPendingGoogleEmail] = useState('elena.vance@harmlock-sec.edu');
+  const [pendingGoogleEmail, setPendingGoogleEmail] = useState(
+    isLive ? '' : 'elena.vance@harmlock-sec.edu'
+  );
 
-  const handleLoginSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleLoginSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setLoginError('');
     if (!e.currentTarget.checkValidity()) {
       e.currentTarget.reportValidity();
       return;
     }
-    login(loginEmail, 'normal');
+    setLoginSubmitting(true);
+    try {
+      const result = await login(loginEmail, loginPassword, rememberMe, 'normal');
+      if (!result.ok) {
+        setLoginError(result.error || 'Invalid email or password.');
+      }
+    } finally {
+      setLoginSubmitting(false);
+    }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleRegisterSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setRegPwdError('');
+    setRegError('');
     if (!e.currentTarget.checkValidity()) {
       e.currentTarget.reportValidity();
       return;
@@ -73,7 +98,7 @@ export const AuthExperience: React.FC = () => {
       setRegPwdError('Passwords do not match. Please re-enter matching passwords.');
       return;
     }
-    if (regRole === 'creator') {
+    if (!isLive && regRole === 'creator') {
       setPendingGoogleEmail(regEmail);
       setAuthScreen('connect-youtube');
       pushToast({
@@ -83,21 +108,53 @@ export const AuthExperience: React.FC = () => {
       });
       return;
     }
-    register(regName, regEmail, regRole);
+    setRegSubmitting(true);
+    try {
+      const result = await register(regName, regEmail, regPassword, regRole);
+      if (!result.ok) {
+        setRegError(result.error || 'Unable to create account.');
+      }
+    } finally {
+      setRegSubmitting(false);
+    }
   };
 
-  const handleForgotSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleForgotSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setForgotNotice('');
+    setForgotIsUnavailable(false);
     if (!e.currentTarget.checkValidity()) {
       e.currentTarget.reportValidity();
       return;
     }
-    setForgotSent(true);
-    pushToast({
-      variant: 'info',
-      title: 'Recovery instructions sent (Demo)',
-      description: 'Check your inbox simulation or return to Login.',
-    });
+
+    if (!isLive) {
+      setForgotSent(true);
+      pushToast({
+        variant: 'info',
+        title: 'Recovery instructions sent (Demo)',
+        description: 'Check your inbox simulation or return to Login.',
+      });
+      return;
+    }
+
+    setForgotSubmitting(true);
+    try {
+      const res = await requestPasswordReset(forgotEmail.trim());
+      if (res.ok) {
+        setForgotSent(true);
+        setForgotNotice(res.data?.message || 'Password reset request accepted.');
+      } else {
+        setForgotIsUnavailable(true);
+        setForgotNotice(
+          res.data?.message ||
+            res.error ||
+            'Password reset email delivery is not configured on this server. No reset email was sent.'
+        );
+      }
+    } finally {
+      setForgotSubmitting(false);
+    }
   };
 
   // --- LOGIN SCREEN (Matches Sketch 1 Split Layout) ---
@@ -190,7 +247,7 @@ export const AuthExperience: React.FC = () => {
                 HarmLock Access Portal
               </span>
               <span className="text-[11px] font-semibold hl-pill-accent rounded-full px-2.5 py-0.5">
-                Demo Ready
+                {isLive ? 'Live Auth' : 'Demo Ready'}
               </span>
             </div>
 
@@ -240,10 +297,13 @@ export const AuthExperience: React.FC = () => {
                     id="login-password"
                     type={showLoginPwd ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={isLive ? 1 : 6}
                     autoComplete="current-password"
                     value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      setLoginError('');
+                    }}
                     placeholder="Enter your password"
                     className="hl-input pl-9 pr-10"
                   />
@@ -256,8 +316,20 @@ export const AuthExperience: React.FC = () => {
                     {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="hl-error-msg">Password must be at least 6 characters.</p>
+                <p className="hl-error-msg">
+                  {isLive ? 'Please enter your password.' : 'Password must be at least 6 characters.'}
+                </p>
               </div>
+
+              {loginError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] px-3 py-2.5 text-xs text-[var(--hl-danger-fg)] flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{loginError}</span>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 text-xs">
                 <label className="inline-flex items-center gap-2 text-[var(--hl-text-secondary)] cursor-pointer select-none">
@@ -280,10 +352,20 @@ export const AuthExperience: React.FC = () => {
 
               <button
                 type="submit"
-                className="w-full hl-btn-primary rounded-lg py-2.5 px-4 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2"
+                disabled={loginSubmitting}
+                className="w-full hl-btn-primary rounded-lg py-2.5 px-4 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-65 disabled:cursor-not-allowed"
               >
-                Login
-                <ArrowRight className="w-4 h-4" />
+                {loginSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Signing in…
+                  </>
+                ) : (
+                  <>
+                    Login
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
 
@@ -296,6 +378,14 @@ export const AuthExperience: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                if (isLive) {
+                  pushToast({
+                    variant: 'info',
+                    title: 'Google OAuth not configured yet',
+                    description: 'Please sign in or create an account with your email and password.',
+                  });
+                  return;
+                }
                 setPendingGoogleEmail(loginEmail || 'elena.vance@harmlock-sec.edu');
                 setAuthScreen('role-select');
               }}
@@ -523,11 +613,31 @@ export const AuthExperience: React.FC = () => {
               )}
             </div>
 
+            {regError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] px-3 py-2.5 text-xs text-[var(--hl-danger-fg)] flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{regError}</span>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
+              disabled={regSubmitting}
+              className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-65 disabled:cursor-not-allowed"
             >
-              {regRole === 'creator' ? 'Continue to Connect Channel' : 'Create Account'}
+              {regSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Creating Account…
+                </>
+              ) : !isLive && regRole === 'creator' ? (
+                'Continue to Connect Channel'
+              ) : (
+                'Create Account'
+              )}
             </button>
           </form>
         </div>
@@ -564,20 +674,49 @@ export const AuthExperience: React.FC = () => {
             </p>
           </div>
 
-          {forgotSent ? (
+          {forgotIsUnavailable ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--hl-warning-border)] bg-[var(--hl-warning-bg)] p-4 space-y-2"
+            >
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hl-warning-fg)]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                Email Reset Unavailable
+              </div>
+              <p className="text-xs text-[var(--hl-text-secondary)]">{forgotNotice}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotIsUnavailable(false);
+                  setForgotNotice('');
+                  setAuthScreen('login');
+                }}
+                className="mt-2 rounded-lg bg-blue-500 hover:bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Return to Login
+              </button>
+            </div>
+          ) : forgotSent ? (
             <div className="rounded-xl hl-pill-success p-4 space-y-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <CheckCircle2 className="w-4 h-4" />
-                Recovery Link Generated (Demo)
+                {isLive ? 'Recovery Request Submitted' : 'Recovery Link Generated (Demo)'}
               </div>
               <p className="text-xs text-[var(--hl-text-secondary)]">
-                In a live deployment, a signed time-limited reset link is emailed to{' '}
-                <strong className="text-[var(--hl-text)]">{forgotEmail}</strong>.
+                {isLive ? (
+                  forgotNotice
+                ) : (
+                  <>
+                    In a live deployment, a signed time-limited reset link is emailed to{' '}
+                    <strong className="text-[var(--hl-text)]">{forgotEmail}</strong>.
+                  </>
+                )}
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setForgotSent(false);
+                  setForgotNotice('');
                   setAuthScreen('login');
                 }}
                 className="mt-2 rounded-lg bg-blue-500 hover:bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
@@ -604,9 +743,17 @@ export const AuthExperience: React.FC = () => {
               </div>
               <button
                 type="submit"
-                className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
+                disabled={forgotSubmitting}
+                className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-65 disabled:cursor-not-allowed"
               >
-                Send Recovery Link
+                {forgotSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Checking…
+                  </>
+                ) : (
+                  'Send Recovery Link'
+                )}
               </button>
             </form>
           )}
@@ -672,7 +819,18 @@ export const AuthExperience: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => login(pendingGoogleEmail, 'normal')}
+                onClick={() => {
+                  if (isLive) {
+                    pushToast({
+                      variant: 'info',
+                      title: 'Sign in required',
+                      description: 'Please log in or register with your email and password first.',
+                    });
+                    setAuthScreen('login');
+                    return;
+                  }
+                  void login(pendingGoogleEmail, '', false, 'normal');
+                }}
                 className="w-full hl-btn-primary rounded-lg py-2.5 text-xs font-semibold cursor-pointer"
               >
                 Enter Normal User Dashboard
@@ -742,8 +900,31 @@ export const AuthExperience: React.FC = () => {
 
         <YouTubeOAuthWorkspace
           embeddedInAuth
-          onEnterCreatorDashboard={(accountEmail) => login(accountEmail || pendingGoogleEmail, 'creator')}
-          onSkipAsNormalUser={() => login(pendingGoogleEmail, 'normal')}
+          onEnterCreatorDashboard={(accountEmail) => {
+            if (isLive) {
+              pushToast({
+                variant: 'info',
+                title: 'Sign in required',
+                description:
+                  'Please sign in or register as a YouTube Creator account to enter the dashboard.',
+              });
+              setAuthScreen('login');
+              return;
+            }
+            void login(accountEmail || pendingGoogleEmail, '', false, 'creator');
+          }}
+          onSkipAsNormalUser={() => {
+            if (isLive) {
+              pushToast({
+                variant: 'info',
+                title: 'Sign in required',
+                description: 'Please sign in or register to enter the dashboard.',
+              });
+              setAuthScreen('login');
+              return;
+            }
+            void login(pendingGoogleEmail, '', false, 'normal');
+          }}
         />
       </div>
     </div>

@@ -1,0 +1,24 @@
+# Keep Docker build context lean and free of secrets/artifacts
+.git/
+node_modules/
+dist/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.local
+*.pt
+*.pth
+*.bin
+*.onnx
+*.safetensors
+*.ckpt
+backend/models/
+backend/tokenizer/
+sentencepiece.bpe.model
+*.log

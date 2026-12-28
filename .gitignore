@@ -43,6 +43,7 @@ htmlcov/
 sentencepiece.bpe.model
 backend/models/
 backend/tokenizer/
+backend/harmlock.db
 **/best_model.pt
 
 # Editor & OS files

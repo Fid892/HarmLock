@@ -10,6 +10,14 @@ import {
   INITIAL_USER_PROFILE,
   SAMPLE_DETECTED_VIDEOS,
 } from '../data/mockData';
+import { isLiveBackendConfigured } from '../services/apiClient';
+import {
+  fetchCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+  type BackendUser,
+} from '../services/authService';
 import { evaluateCommentPolicy } from '../services/moderationEngine';
 import {
   executeCommentModerationAction,
@@ -43,16 +51,32 @@ interface EvidenceModalState {
   draftReport?: CybercrimeReport;
 }
 
+interface AuthActionResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface HarmLockContextValue {
   isAuthenticated: boolean;
+  isAuthChecking: boolean;
   userRole: UserRole;
   setUserRole: (role: UserRole) => void;
   authScreen: AuthScreen;
   setAuthScreen: (screen: AuthScreen) => void;
 
-  login: (email: string, role?: UserRole) => void;
-  register: (name: string, email: string, role: UserRole) => void;
-  logout: () => void;
+  login: (
+    email: string,
+    password: string,
+    rememberMe?: boolean,
+    role?: UserRole
+  ) => Promise<AuthActionResult>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    role: UserRole
+  ) => Promise<AuthActionResult>;
+  logout: () => Promise<void>;
 
   currentRoute: NavRoute;
   navigate: (route: NavRoute, options?: { reportsFilter?: ReportsTabFilter; severityTab?: Exclude<SeverityLevel, 'Neither'> }) => void;
@@ -178,8 +202,21 @@ function applyThemeDom(theme: ThemePreference) {
   }
 }
 
+function mapBackendUserToProfile(user: BackendUser): UserProfile {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    roleTitle: user.roleTitle,
+    organization: user.organization,
+    avatarInitials: user.avatarInitials,
+    createdAt: user.created_at,
+  };
+}
+
 export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthChecking, setIsAuthChecking] = useState(() => isLiveBackendConfigured());
   const [userRole, setUserRoleState] = useState<UserRole>('normal');
   const [authScreen, setAuthScreen] = useState<AuthScreen>('login');
   const [currentRoute, setCurrentRoute] = useState<NavRoute>('dashboard');
@@ -241,6 +278,34 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     applyThemeDom(settings.theme);
   }, [settings.theme]);
 
+  useEffect(() => {
+    if (!isLiveBackendConfigured()) {
+      setIsAuthChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const res = await fetchCurrentUser();
+      if (cancelled) return;
+
+      if (res.ok && res.data?.user) {
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+      } else {
+        setIsAuthenticated(false);
+      }
+      setIsAuthChecking(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
@@ -260,7 +325,34 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const login = useCallback(
-    (email: string, role: UserRole = 'normal') => {
+    async (
+      email: string,
+      password: string,
+      rememberMe = false,
+      role: UserRole = 'normal'
+    ): Promise<AuthActionResult> => {
+      if (isLiveBackendConfigured()) {
+        const res = await loginUser({ email: email.trim(), password, remember_me: rememberMe });
+        if (!res.ok || !res.data?.user) {
+          return {
+            ok: false,
+            error: res.error || 'Unable to sign in. Please verify your email and password.',
+          };
+        }
+
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+        pushToast({
+          variant: 'success',
+          title: `Signed in as ${backendUser.role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
+          description: res.data.message || 'Authenticated session is active.',
+        });
+        return { ok: true };
+      }
+
       const cleanName = email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       const initials = cleanName
         .split(' ')
@@ -282,12 +374,48 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         title: `Signed in as ${role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
         description: 'Demo session initialized. Switch roles anytime in Settings.',
       });
+      return { ok: true };
     },
     [pushToast]
   );
 
   const register = useCallback(
-    (name: string, email: string, role: UserRole) => {
+    async (
+      name: string,
+      email: string,
+      password: string,
+      role: UserRole
+    ): Promise<AuthActionResult> => {
+      if (isLiveBackendConfigured()) {
+        const res = await registerUser({
+          full_name: name.trim(),
+          email: email.trim(),
+          password,
+          role,
+        });
+        if (!res.ok || !res.data?.user) {
+          return {
+            ok: false,
+            error: res.error || 'Unable to create account. Please review your details.',
+          };
+        }
+
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+        pushToast({
+          variant: 'success',
+          title: 'Account created',
+          description:
+            backendUser.role === 'creator'
+              ? `Welcome to HarmLock, ${backendUser.name}. Connect your YouTube channel anytime from Channel Monitoring.`
+              : `Welcome to HarmLock, ${backendUser.name}.`,
+        });
+        return { ok: true };
+      }
+
       const initials =
         name
           .trim()
@@ -309,19 +437,40 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         title: 'Account created',
         description: `Welcome to HarmLock, ${name.trim() || email}.`,
       });
+      return { ok: true };
     },
     [pushToast]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    let revokeError: string | undefined;
+    if (isLiveBackendConfigured()) {
+      const res = await logoutUser();
+      if (!res.ok) {
+        revokeError = res.error;
+      }
+    }
     setIsAuthenticated(false);
+    setProfile(INITIAL_USER_PROFILE);
+    setUserRoleState('normal');
+    setCurrentRoute('dashboard');
     setAuthScreen('login');
     setMobileNavOpen(false);
-    pushToast({
-      variant: 'info',
-      title: 'Signed out safely',
-      description: 'Your saved incidents and report drafts remain stored locally.',
-    });
+    if (revokeError) {
+      pushToast({
+        variant: 'warning',
+        title: 'Signed out locally',
+        description: `Could not confirm server session revocation: ${revokeError}`,
+      });
+    } else {
+      pushToast({
+        variant: 'info',
+        title: 'Signed out safely',
+        description: isLiveBackendConfigured()
+          ? 'Your session has been revoked.'
+          : 'Your saved incidents and report drafts remain stored locally.',
+      });
+    }
   }, [pushToast]);
 
   const navigate = useCallback(
@@ -934,6 +1083,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     <HarmLockContext.Provider
       value={{
         isAuthenticated,
+        isAuthChecking,
         userRole,
         setUserRole,
         authScreen,

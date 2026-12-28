@@ -4,8 +4,10 @@ import {
   BookmarkPlus,
   ExternalLink,
   FileText,
+  Loader2,
   MoreVertical,
   Search,
+  Sparkles,
   Tag,
   Tv,
   User,
@@ -19,6 +21,8 @@ import {
 } from '../../components/ui/Primitives';
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
+import { isLiveBackendConfigured } from '../../services/apiClient';
+import { predictCommentSeverity, type MLPredictionResponse } from '../../services/mlService';
 import type { MonitoringMode, SeverityLevel } from '../../types/harmlock';
 
 const SEVERITY_ORDER: Record<SeverityLevel, number> = {
@@ -28,8 +32,25 @@ const SEVERITY_ORDER: Record<SeverityLevel, number> = {
   Neither: 1,
 };
 
+const PROBABILITY_DISPLAY_ORDER: SeverityLevel[] = ['Severe', 'Moderate', 'Low', 'Neither'];
+
+const PROBABILITY_BAR_COLOR: Record<SeverityLevel, string> = {
+  Severe: 'var(--hl-severe-fg)',
+  Moderate: 'var(--hl-moderate-fg)',
+  Low: 'var(--hl-low-fg)',
+  Neither: 'var(--hl-neither-fg)',
+};
+
 export const SearchDetectPage: React.FC = () => {
   const { videos, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
+  const isLive = isLiveBackendConfigured();
+
+  // Single Comment ML Analysis state (POST /api/ml/predict)
+  const [commentText, setCommentText] = useState('');
+  const [mlValidationError, setMlValidationError] = useState('');
+  const [mlLoading, setMlLoading] = useState(false);
+  const [mlError, setMlError] = useState<string | null>(null);
+  const [mlResult, setMlResult] = useState<MLPredictionResponse | null>(null);
 
   const [personName, setPersonName] = useState('');
   const [channelName, setChannelName] = useState('');
@@ -133,12 +154,227 @@ export const SearchDetectPage: React.FC = () => {
     setHasSearched(false);
   };
 
+  const handleAnalyzeComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMlValidationError('');
+    setMlError(null);
+
+    const trimmed = commentText.trim();
+    if (!trimmed) {
+      setMlResult(null);
+      setMlValidationError('Please enter a comment to analyze.');
+      return;
+    }
+
+    setMlLoading(true);
+    setMlResult(null);
+    try {
+      const res = await predictCommentSeverity(commentText);
+      if (!res.ok || !res.data || !res.data.success) {
+        if (res.mode === 'demo') {
+          setMlError(
+            'Live ML backend is not configured. Set VITE_API_BASE_URL and VITE_ENABLE_LIVE_BACKEND=true to run real predictions.'
+          );
+        } else {
+          setMlError(
+            res.error || 'Unable to analyze comment because the ML backend returned an error.'
+          );
+        }
+        return;
+      }
+      setMlResult(res.data);
+    } finally {
+      setMlLoading(false);
+    }
+  };
+
+  const handleClearAnalysis = () => {
+    setCommentText('');
+    setMlValidationError('');
+    setMlError(null);
+    setMlResult(null);
+  };
+
   return (
     <div className="space-y-6 hl-animate-in">
       <PageHeader
         title="Search & Detect"
         description="Search public YouTube videos by person, channel, or keyword — sorted with the most serious detections first."
       />
+
+      {/* Single Comment ML Analysis (POST /api/ml/predict) */}
+      <section className="hl-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-bold text-[var(--hl-text)] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[var(--hl-accent-fg)]" />
+              Single Comment ML Analysis
+            </h2>
+            <p className="text-xs text-[var(--hl-text-secondary)]">
+              Classify an individual comment using the XLM-RoBERTa + BiLSTM severity model (advisory only).
+            </p>
+          </div>
+          <span
+            className={`text-[11px] font-semibold rounded-full px-2.5 py-0.5 ${
+              isLive ? 'hl-pill-success' : 'hl-pill-warning'
+            }`}
+          >
+            {isLive ? 'Live ML API' : 'Backend Not Configured'}
+          </span>
+        </div>
+
+        <form onSubmit={handleAnalyzeComment} className="space-y-3">
+          <div>
+            <label
+              htmlFor="ml-comment-input"
+              className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1"
+            >
+              Comment Text
+            </label>
+            <textarea
+              id="ml-comment-input"
+              rows={3}
+              maxLength={5000}
+              value={commentText}
+              onChange={(e) => {
+                setCommentText(e.target.value);
+                setMlValidationError('');
+                if (mlError) setMlError(null);
+              }}
+              placeholder="Paste a comment in English, Malayalam, or Manglish to classify its severity…"
+              className="hl-input resize-y min-h-[84px]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[11px] text-[var(--hl-text-muted)] tabular-nums">
+              {commentText.length.toLocaleString()} / 5,000 characters
+            </span>
+            <div className="flex items-center gap-2">
+              {(commentText || mlResult || mlError) && (
+                <button
+                  type="button"
+                  onClick={handleClearAnalysis}
+                  disabled={mlLoading}
+                  className="rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={mlLoading}
+                className="hl-btn-primary rounded-lg px-5 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-2 disabled:opacity-65 disabled:cursor-not-allowed"
+              >
+                {mlLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Analyzing…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Analyze Comment
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {mlValidationError && (
+            <p className="text-xs text-[var(--hl-danger-fg)] flex items-center gap-1.5" role="alert">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {mlValidationError}
+            </p>
+          )}
+        </form>
+
+        {mlLoading && (
+          <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 flex items-center gap-3 text-xs text-[var(--hl-text-secondary)]">
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--hl-accent-fg)] shrink-0" />
+            Sending comment to POST /api/ml/predict and awaiting model prediction…
+          </div>
+        )}
+
+        {mlError && !mlLoading && (
+          <ErrorState
+            title="ML Prediction Unavailable"
+            description={mlError}
+            action={
+              <button
+                type="button"
+                onClick={() => setMlError(null)}
+                className="rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            }
+          />
+        )}
+
+        {mlResult && !mlLoading && (
+          <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="text-xs font-semibold text-[var(--hl-text-secondary)]">
+                  Predicted Severity:
+                </span>
+                <SeverityBadge severity={mlResult.severity} />
+              </div>
+              <div className="text-xs text-[var(--hl-text-secondary)] tabular-nums">
+                Confidence:{' '}
+                <strong className="text-sm text-[var(--hl-text)]">
+                  {(mlResult.confidence * 100).toFixed(1)}%
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]">
+                Class Probabilities
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {PROBABILITY_DISPLAY_ORDER.map((label) => {
+                  const rawProb = mlResult.probabilities[label] ?? 0;
+                  const clamped = Math.max(0, Math.min(1, rawProb));
+                  const pct = (clamped * 100).toFixed(1);
+                  const isPredicted = mlResult.severity === label;
+                  return (
+                    <div
+                      key={label}
+                      className={`rounded-lg border px-3 py-2.5 space-y-1.5 ${
+                        isPredicted
+                          ? 'border-[var(--hl-border-strong)] bg-[var(--hl-surface)]'
+                          : 'border-[var(--hl-border)] bg-[var(--hl-surface)]/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[var(--hl-text)]">{label}</span>
+                        <span className="tabular-nums font-medium text-[var(--hl-text-secondary)]">
+                          {pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-[var(--hl-surface-hover)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: PROBABILITY_BAR_COLOR[label],
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[var(--hl-text-muted)]">
+              Advisory classification only. No automatic moderation, removal, or reporting action is triggered.
+            </p>
+          </div>
+        )}
+      </section>
 
       {/* Search Form */}
       <section className="hl-card p-5 space-y-4">

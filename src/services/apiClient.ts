@@ -17,8 +17,37 @@ export const isLiveBackendConfigured = (): boolean =>
 export interface ApiResult<T> {
   ok: boolean;
   mode: 'live' | 'demo';
+  status?: number;
   data?: T;
   error?: string;
+}
+
+function extractErrorMessage(rawText: string, status: number): string {
+  const fallback = `Request failed with HTTP ${status}.`;
+  if (!rawText) return fallback;
+
+  try {
+    const parsed = JSON.parse(rawText) as {
+      detail?: string | Array<{ msg?: string; loc?: Array<string | number> }>;
+      message?: string;
+    };
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      return parsed.detail.trim();
+    }
+    if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+      const messages = parsed.detail
+        .map((item) => item?.msg?.replace(/^Value error,\s*/i, '').trim())
+        .filter((msg): msg is string => Boolean(msg));
+      if (messages.length > 0) return messages.join(' ');
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+  } catch {
+    // Plain-text response; return as-is below.
+  }
+
+  return rawText.trim() || fallback;
 }
 
 export async function apiRequest<T>(
@@ -35,30 +64,45 @@ export async function apiRequest<T>(
 
   try {
     const response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
+      ...options,
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(options?.headers || {}),
       },
-      ...options,
     });
 
     if (!response.ok) {
       const text = await response.text();
+      let parsedData: T | undefined;
+      try {
+        parsedData = text ? (JSON.parse(text) as T) : undefined;
+      } catch {
+        parsedData = undefined;
+      }
       return {
         ok: false,
         mode: 'live',
-        error: text || `Request failed with HTTP ${response.status}`,
+        status: response.status,
+        data: parsedData,
+        error: extractErrorMessage(text, response.status),
       };
     }
 
-    const data = (await response.json()) as T;
-    return { ok: true, mode: 'live', data };
+    const text = await response.text();
+    const data = text ? (JSON.parse(text) as T) : (undefined as T);
+    return { ok: true, mode: 'live', status: response.status, data };
   } catch (err) {
+    const message =
+      err instanceof TypeError
+        ? 'Unable to reach the HarmLock backend server. Please verify the backend is running and accessible.'
+        : err instanceof Error
+        ? err.message
+        : 'Network error communicating with HarmLock backend.';
     return {
       ok: false,
       mode: 'live',
-      error: err instanceof Error ? err.message : 'Network error communicating with HarmLock backend.',
+      error: message,
     };
   }
 }

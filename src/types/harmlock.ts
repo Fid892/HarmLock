@@ -196,11 +196,13 @@ export interface NotificationItem {
 }
 
 export interface UserProfile {
+  id?: number;
   name: string;
   email: string;
   roleTitle: string;
   organization: string;
   avatarInitials: string;
+  createdAt?: string;
 }
 
 export interface AppSettings {
