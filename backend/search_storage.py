@@ -414,3 +414,48 @@ def store_detection_result(
         result=result,
         cacheable=allow_cache and is_cacheable_result(result),
     )
+
+
+def update_cached_classification(
+    db: Session,
+    user_id: int,
+    search_id: int,
+    search_parameters: dict,
+    result: dict,
+) -> bool:
+    """Update cached ML results without extending cache expiry."""
+
+    if not is_cacheable_result(result):
+        return False
+
+    statement = (
+        select(SearchQuery)
+        .where(
+            SearchQuery.id == search_id,
+            SearchQuery.user_id == user_id,
+            SearchQuery.cache_key == generate_cache_key(search_parameters),
+            SearchQuery.status == "completed",
+            SearchQuery.result_snapshot.is_not(None),
+            SearchQuery.expires_at > datetime.now(timezone.utc),
+        )
+        .with_for_update()
+    )
+
+    search = db.execute(statement).scalar_one_or_none()
+
+    if search is None:
+        return False
+
+    if not isinstance(search.result_snapshot, dict):
+        return False
+
+    if search.result_snapshot.get("mlClassificationStatus") == "completed":
+        return False
+
+    search.result_snapshot = json.loads(
+        json.dumps(result, ensure_ascii=False, allow_nan=False)
+    )
+
+    db.flush()
+
+    return True

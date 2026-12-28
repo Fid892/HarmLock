@@ -12,11 +12,13 @@ from database import get_db
 from auth_router import get_current_session_user
 from models import User, UserSession
 from search_schemas import YouTubeSearchRequest
+from search_classification import classify_detection_result
 
 from search_storage import (
     find_cached_search,
     store_detection_result,
     is_cacheable_result,
+    update_cached_classification,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -238,11 +240,55 @@ def search_youtube(
         ) from None
 
     if cached_response is not None:
-        return cached_response
+        cached_result = cached_response["result"]
+
+        if cached_result.get("mlClassificationStatus") in (
+            "completed", "no_comments"
+        ):
+            return cached_response
+
+        classify_detection_result(cached_result)
+
+        try:
+            updated = update_cached_classification(
+                db=db,
+                user_id=user_id,
+                search_id=cached_response["searchId"],
+                search_parameters=search_parameters,
+                result=cached_result,
+            )
+
+            if updated:
+                db.commit()
+                return cached_response
+
+            db.rollback()
+
+            latest_cached = get_cached_detection_result(
+                db=db,
+                user_id=user_id,
+                search_parameters=search_parameters,
+            )
+
+            db.rollback()
+
+            if latest_cached is not None:
+                return latest_cached
+
+        except Exception:
+            db.rollback()
+            logger.error("Cached classification update failed.")
+
+            raise HTTPException(
+                status_code=503,
+                detail="Cached search results could not be updated.",
+            ) from None
 
     result = execute_youtube_search(
         search_parameters=search_parameters,
     )
+
+    classify_detection_result(result)
 
     return save_detection_result(
         db=db,

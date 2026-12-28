@@ -520,7 +520,31 @@ export const SearchDetectPage: React.FC = () => {
               {getSearchStatusMessage(liveResponse?.result.status)}
             </p>
             <p>Videos returned: {liveResponse?.result.videos.length ?? 0}</p>
-            <p>Classification: Pending</p>
+            <p>
+                Classification: {liveResponse?.result.mlClassificationStatus ?? 'Pending'}
+              </p>
+
+              {liveResponse?.result.classificationSummary && (
+                <section className="rounded-lg border border-[var(--hl-border)] p-3 space-y-1">
+                  <h3 className="font-semibold">ML Classification Summary</h3>
+                  <p>
+                    Classified: {liveResponse.result.classificationSummary.classifiedItems}
+                    {' / '}
+                    {liveResponse.result.classificationSummary.totalItems}
+                  </p>
+                  <p>
+                    Unclassified: {liveResponse.result.classificationSummary.unclassifiedItems}
+                  </p>
+                  {liveResponse.result.classificationSummary.modelUnavailable && (
+                    <p className="text-amber-600">
+                      ML model unavailable. Some comments could not be classified.
+                    </p>
+                  )}
+                  <p className="text-xs opacity-75">
+                    AI predictions are advisory and apply only to retrieved comments and replies.
+                  </p>
+                </section>
+              )}
 
             {liveResponse && liveResponse.result.videos.length > 0 && (
               <section className="rounded-lg border border-[var(--hl-border)] p-3 space-y-2 text-xs">
@@ -588,8 +612,15 @@ export const SearchDetectPage: React.FC = () => {
                 )}
 
                 <p className="text-[var(--hl-text-secondary)]">
-                  Retrieved comments and replies have not yet been
-                  classified by the ML model.
+                  {liveResponse.result.mlClassificationStatus === 'completed'
+                    ? 'All retrieved comments and replies have been classified by the ML model.'
+                    : liveResponse.result.mlClassificationStatus === 'partial'
+                    ? 'Some retrieved comments or replies could not be classified.'
+                    : liveResponse.result.mlClassificationStatus === 'unavailable'
+                    ? 'ML classification is unavailable for the retrieved content.'
+                    : liveResponse.result.mlClassificationStatus === 'no_comments'
+                    ? 'No comments or replies were retrieved for classification.'
+                    : 'ML classification results are not available yet.'}
                 </p>
               </section>
             )}
@@ -759,10 +790,35 @@ export const SearchDetectPage: React.FC = () => {
                       Comment retrieval: {vid.commentStatus}
                     </p>
 
-                    <p>Harmful comments: Not classified</p>
+                    <p>
+                        Harmful predictions (retrieved comments and replies):{' '}
+                        {vid.classifiedCommentCount
+                          ? vid.harmfulCommentCount ?? 'Unavailable'
+                          : 'Not classified'}
+                      </p>
+
+                      {vid.severityCounts && (
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <span className="text-emerald-600">
+                            Neither: {vid.severityCounts.Neither}
+                          </span>
+                          <span className="text-amber-600">
+                            Low: {vid.severityCounts.Low}
+                          </span>
+                          <span className="text-orange-600">
+                            Moderate: {vid.severityCounts.Moderate}
+                          </span>
+                          <span className="text-red-600">
+                            Severe: {vid.severityCounts.Severe}
+                          </span>
+                          <span>
+                            Unclassified: {vid.severityCounts.Unclassified}
+                          </span>
+                        </div>
+                      )}
 
                     <span className="inline-flex rounded-lg border border-[var(--hl-border)] px-3 py-1.5 font-semibold">
-                      Classification Pending
+                      Classification: {vid.mlClassificationStatus ?? 'Pending'}
                     </span>
                   </div>
                   <details className="w-full lg:max-w-sm rounded-lg border border-[var(--hl-border)] p-3">
@@ -803,7 +859,10 @@ export const SearchDetectPage: React.FC = () => {
                           </p>
 
                           <p className="text-[11px] font-semibold">
-                            Classification: Pending
+                            Severity: {comment.severity ?? 'Pending'}
+                            {typeof comment.confidence === 'number' && (
+                              <span>{' | '}Confidence: {(comment.confidence * 100).toFixed(2)}%</span>
+                            )}
                           </p>
 
                           {comment.youtubeCommentUrl && (
@@ -861,7 +920,10 @@ export const SearchDetectPage: React.FC = () => {
                                       </p>
 
                                       <p className="text-[11px] font-semibold">
-                                        Classification: Pending
+                                        Severity: {reply.severity ?? 'Pending'}
+                            {typeof reply.confidence === 'number' && (
+                              <span>{' | '}Confidence: {(reply.confidence * 100).toFixed(2)}%</span>
+                            )}
                                       </p>
 
                                       {reply.youtubeCommentUrl && (

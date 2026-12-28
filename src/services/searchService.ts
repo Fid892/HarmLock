@@ -19,6 +19,27 @@ export interface LiveSearchRequest {
   include_replies?: boolean;
 }
 
+export type LiveSeverity =
+  | 'Neither'
+  | 'Low'
+  | 'Moderate'
+  | 'Severe'
+  | 'Unclassified';
+
+export type LiveClassificationStatus =
+  | 'pending'
+  | 'completed'
+  | 'partial'
+  | 'unavailable'
+  | 'no_comments';
+
+export interface LiveClassificationSummary {
+  totalItems: number;
+  classifiedItems: number;
+  unclassifiedItems: number;
+  modelUnavailable: boolean;
+}
+
 export interface LiveYouTubeComment {
   videoId: string;
   commentId: string;
@@ -31,6 +52,10 @@ export interface LiveYouTubeComment {
   replyCount?: number | null;
   parentCommentId?: string | null;
   youtubeCommentUrl: string;
+  severity?: LiveSeverity;
+  confidence?: number | null;
+  probabilities?: Record<Exclude<LiveSeverity, 'Unclassified'>, number> | null;
+  classificationStatus?: 'classified' | 'unclassified';
 }
 
 export interface LiveYouTubeVideo {
@@ -50,6 +75,9 @@ export interface LiveYouTubeVideo {
   partial?: boolean;
   isComplete?: boolean;
   mlClassificationStatus?: string;
+  severityCounts?: Record<LiveSeverity, number>;
+  classifiedCommentCount?: number;
+  harmfulCommentCount?: number;
   comments: LiveYouTubeComment[];
   replies?: LiveYouTubeComment[];
 }
@@ -89,6 +117,7 @@ export interface LiveSearchResult {
   truncated: boolean;
   isComplete: boolean;
   mlClassificationStatus?: string;
+  classificationSummary?: LiveClassificationSummary;
   message?: string;
   error?: unknown;
 }
