@@ -13,14 +13,26 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 if __package__:
     from .auth_router import get_current_session_user
     from .database import get_db
-    from .models import Evidence, Incident, Report, ReportEvidence, User, UserSession
+    from .models import (
+        Evidence,
+        Incident,
+        MonitoringAlert,
+        Report,
+        ReportEvidence,
+        User,
+        UserSession,
+    )
     from .schemas import (
+        AlertResponse,
+        AlertUpdateRequest,
+        CollectVideoEvidenceRequest,
+        CollectVideoEvidenceResponse,
         EvidenceCreate,
         EvidenceResponse,
         IncidentCreate,
@@ -36,8 +48,20 @@ if __package__:
 else:
     from auth_router import get_current_session_user
     from database import get_db
-    from models import Evidence, Incident, Report, ReportEvidence, User, UserSession
+    from models import (
+        Evidence,
+        Incident,
+        MonitoringAlert,
+        Report,
+        ReportEvidence,
+        User,
+        UserSession,
+    )
     from schemas import (
+        AlertResponse,
+        AlertUpdateRequest,
+        CollectVideoEvidenceRequest,
+        CollectVideoEvidenceResponse,
         EvidenceCreate,
         EvidenceResponse,
         IncidentCreate,
@@ -56,6 +80,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["Evidence & Reports"])
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_SEVERITY_RANK = {"Neither": 1, "Low": 2, "Moderate": 3, "Severe": 4}
+_HARMFUL_SEVERITIES = frozenset({"Low", "Moderate", "Severe"})
 
 
 def _sanitize_pdf_filename(report_number: str) -> str:
@@ -63,14 +89,53 @@ def _sanitize_pdf_filename(report_number: str) -> str:
     return f"HarmLock_Report_{cleaned[:80]}.pdf"
 
 
+def _parse_sort_timestamp(item: Evidence) -> datetime:
+    """Sort evidence chronologically using comment published time, falling back to capture time."""
+    raw = (item.comment_published_at or "").strip()
+    if raw:
+        try:
+            iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            return ensure_utc(datetime.fromisoformat(iso))
+        except ValueError:
+            pass
+    return ensure_utc(item.captured_at)
+
+
+def _compute_severity_metadata(
+    evidence_records: list[Evidence],
+) -> tuple[str | None, dict[str, int]]:
+    counts: dict[str, int] = {}
+    highest: str | None = None
+    best_rank = 0
+    for item in evidence_records:
+        sev = item.ml_severity
+        if sev and sev in _SEVERITY_RANK:
+            counts[sev] = counts.get(sev, 0) + 1
+            if _SEVERITY_RANK[sev] > best_rank:
+                best_rank = _SEVERITY_RANK[sev]
+                highest = sev
+    return highest, counts
+
+
 def _to_evidence_response(item: Evidence) -> EvidenceResponse:
     return EvidenceResponse(
         id=item.id,
         incident_id=item.incident_id,
+        video_id=item.video_id,
+        video_title=item.video_title,
+        channel_id=item.channel_id,
+        channel_name=item.channel_name,
         comment_id=item.comment_id,
         comment_text=item.comment_text,
+        author_name=item.author_name,
         author_handle=item.author_handle,
         video_url=item.video_url,
+        comment_url=item.comment_url,
+        comment_published_at=item.comment_published_at,
+        ml_severity=item.ml_severity,
+        ml_confidence=item.ml_confidence,
+        classification=item.classification,
+        explanation=item.explanation,
         captured_at=ensure_utc(item.captured_at),
         sha256_hash=item.sha256_hash,
         is_demo=item.is_demo,
@@ -110,15 +175,13 @@ def _resolve_evidence_for_report(
     require_non_empty: bool,
 ) -> list[Evidence]:
     if evidence_ids is None:
-        evidence_records = (
+        evidence_records = list(
             db.execute(
-                select(Evidence)
-                .where(
+                select(Evidence).where(
                     Evidence.incident_id == incident_id,
                     Evidence.user_id == user_id,
                     Evidence.is_demo.is_(False),
                 )
-                .order_by(Evidence.captured_at.asc(), Evidence.id.asc())
             )
             .scalars()
             .all()
@@ -137,7 +200,7 @@ def _resolve_evidence_for_report(
                 )
             return []
 
-        evidence_records = (
+        evidence_records = list(
             db.execute(
                 select(Evidence).where(
                     Evidence.id.in_(evidence_ids),
@@ -160,11 +223,12 @@ def _resolve_evidence_for_report(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No genuine saved evidence available for this report.",
         )
-    return list(evidence_records)
+    evidence_records.sort(key=lambda item: (_parse_sort_timestamp(item), item.id))
+    return evidence_records
 
 
 def _fetch_report_evidence(db: Session, report_id: int, user_id: int) -> list[Evidence]:
-    return list(
+    records = list(
         db.execute(
             select(Evidence)
             .join(ReportEvidence, ReportEvidence.evidence_id == Evidence.id)
@@ -172,16 +236,19 @@ def _fetch_report_evidence(db: Session, report_id: int, user_id: int) -> list[Ev
                 ReportEvidence.report_id == report_id,
                 Evidence.user_id == user_id,
             )
-            .order_by(Evidence.captured_at.asc(), Evidence.id.asc())
         )
         .scalars()
         .all()
     )
+    records.sort(key=lambda item: (_parse_sort_timestamp(item), item.id))
+    return records
 
 
 def _build_report_summary(
     report: Report, incident: Incident | None, evidence_records: list[Evidence]
 ) -> ReportSummaryResponse:
+    highest_severity, severity_counts = _compute_severity_metadata(evidence_records)
+    first_with_video = next((e for e in evidence_records if e.video_id or e.video_title or e.video_url), None)
     return ReportSummaryResponse(
         report_id=report.id,
         report_number=report.report_number,
@@ -192,7 +259,12 @@ def _build_report_summary(
         remarks=report.remarks or "",
         status=report.status,
         evidence_count=len(evidence_records),
-        video_url=evidence_records[0].video_url if evidence_records else None,
+        video_id=first_with_video.video_id if first_with_video else None,
+        video_title=first_with_video.video_title if first_with_video else None,
+        channel_name=first_with_video.channel_name if first_with_video else None,
+        video_url=first_with_video.video_url if first_with_video else None,
+        highest_severity=highest_severity,
+        severity_counts=severity_counts,
         created_at=ensure_utc(report.created_at),
         updated_at=ensure_utc(report.updated_at),
     )
@@ -300,14 +372,40 @@ def save_evidence(
 
     incident = _get_owned_incident(db, payload.incident_id, user.id)
 
+    duplicate = db.execute(
+        select(Evidence.id).where(
+            Evidence.user_id == user.id,
+            Evidence.incident_id == incident.id,
+            Evidence.comment_id == payload.comment_id,
+        )
+    ).scalar_one_or_none()
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This comment has already been saved as evidence for this incident.",
+        )
+
     evidence_hash = hashlib.sha256(payload.comment_text.encode("utf-8")).hexdigest()
     evidence = Evidence(
         incident_id=incident.id,
         user_id=user.id,
+        video_id=payload.video_id.strip() if payload.video_id else None,
+        video_title=payload.video_title.strip() if payload.video_title else None,
+        channel_id=payload.channel_id.strip() if payload.channel_id else None,
+        channel_name=payload.channel_name.strip() if payload.channel_name else None,
         comment_id=payload.comment_id,
         comment_text=payload.comment_text,
+        author_name=payload.author_name.strip() if payload.author_name else None,
         author_handle=payload.author_handle,
         video_url=payload.video_url,
+        comment_url=payload.comment_url,
+        comment_published_at=(
+            payload.comment_published_at.strip() if payload.comment_published_at else None
+        ),
+        ml_severity=payload.ml_severity,
+        ml_confidence=payload.ml_confidence,
+        classification=payload.classification.strip() if payload.classification else None,
+        explanation=payload.explanation.strip() if payload.explanation else None,
         captured_at=datetime.now(timezone.utc),
         sha256_hash=evidence_hash,
         is_demo=False,
@@ -316,6 +414,12 @@ def save_evidence(
         db.add(evidence)
         db.commit()
         db.refresh(evidence)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This comment has already been saved as evidence for this incident.",
+        ) from exc
     except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Failed to save evidence for user_id=%s", user.id)
@@ -327,10 +431,207 @@ def save_evidence(
     return _to_evidence_response(evidence)
 
 
+@router.post(
+    "/evidence/collect-video",
+    response_model=CollectVideoEvidenceResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Automatically collect detected harmful evidence from a monitored YouTube video",
+)
+def collect_video_evidence(
+    payload: CollectVideoEvidenceRequest,
+    auth: tuple[User, UserSession] = Depends(get_current_session_user),
+    db: Session = Depends(get_db),
+):
+    user, _session_row = auth
+
+    if any(item.is_demo for item in payload.comments):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Demo evidence cannot be saved as genuine evidence.",
+        )
+
+    # Resolve or create the authenticated user's incident for this video.
+    if payload.incident_id is not None:
+        incident = _get_owned_incident(db, payload.incident_id, user.id)
+    else:
+        existing_video_inc = db.execute(
+            select(Incident)
+            .join(Evidence, Evidence.incident_id == Incident.id)
+            .where(
+                Incident.user_id == user.id,
+                Evidence.user_id == user.id,
+                Evidence.video_id == payload.video_id,
+            )
+            .order_by(Incident.created_at.desc(), Incident.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        if existing_video_inc is not None:
+            incident = existing_video_inc
+        else:
+            inc_title = (payload.incident_title or payload.video_title).strip()[:255]
+            channel_part = f" ({payload.channel_name.strip()})" if payload.channel_name else ""
+            inc_desc = (
+                payload.incident_description.strip()
+                if payload.incident_description and payload.incident_description.strip()
+                else f"YouTube monitoring evidence collected for video {payload.video_id}{channel_part}: {payload.video_url}"
+            )
+            incident = Incident(
+                user_id=user.id,
+                title=inc_title,
+                description=inc_desc,
+            )
+            try:
+                db.add(incident)
+                db.flush()
+            except SQLAlchemyError as exc:
+                db.rollback()
+                logger.exception("Failed to create incident during collect-video for user_id=%s", user.id)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Could not create incident for video evidence.",
+                ) from exc
+
+    existing_comment_ids = {
+        cid
+        for cid in db.execute(
+            select(Evidence.comment_id).where(
+                Evidence.user_id == user.id,
+                Evidence.incident_id == incident.id,
+                Evidence.comment_id.is_not(None),
+            )
+        )
+        .scalars()
+        .all()
+        if cid
+    }
+
+    selected_filter = (
+        {cid.strip() for cid in payload.selected_comment_ids if cid.strip()}
+        if payload.selected_comment_ids is not None
+        else None
+    )
+
+    seen_in_payload: set[str] = set()
+    skipped_duplicates = 0
+    skipped_benign = 0
+    skipped_unclassified = 0
+    to_insert: list[Evidence] = []
+    capture_time = datetime.now(timezone.utc)
+
+    for item in payload.comments:
+        cid = item.comment_id
+        if selected_filter is not None and cid not in selected_filter:
+            continue
+
+        if cid in existing_comment_ids or cid in seen_in_payload:
+            skipped_duplicates += 1
+            continue
+        seen_in_payload.add(cid)
+
+        sev = item.ml_severity
+        if sev is None:
+            skipped_unclassified += 1
+            if selected_filter is None:
+                continue
+        elif sev not in _HARMFUL_SEVERITIES and not payload.include_benign:
+            skipped_benign += 1
+            continue
+
+        evidence_hash = hashlib.sha256(item.comment_text.encode("utf-8")).hexdigest()
+        to_insert.append(
+            Evidence(
+                incident_id=incident.id,
+                user_id=user.id,
+                video_id=payload.video_id,
+                video_title=payload.video_title,
+                channel_id=payload.channel_id.strip() if payload.channel_id else None,
+                channel_name=payload.channel_name.strip() if payload.channel_name else None,
+                comment_id=cid,
+                comment_text=item.comment_text,
+                author_name=item.author_name.strip() if item.author_name else None,
+                author_handle=item.author_handle.strip() if item.author_handle else None,
+                video_url=payload.video_url,
+                comment_url=item.comment_url,
+                comment_published_at=(
+                    item.published_at.strip() if item.published_at else None
+                ),
+                ml_severity=sev,
+                ml_confidence=item.ml_confidence,
+                classification=item.classification.strip() if item.classification else None,
+                explanation=item.explanation.strip() if item.explanation else None,
+                captured_at=capture_time,
+                sha256_hash=evidence_hash,
+                is_demo=False,
+            )
+        )
+
+    try:
+        for ev in to_insert:
+            db.add(ev)
+        if to_insert:
+            saved_highest, _counts = _compute_severity_metadata(to_insert)
+            sev_label = saved_highest or "Low"
+            short_title = payload.video_title[:120]
+            db.add(
+                MonitoringAlert(
+                    user_id=user.id,
+                    incident_id=incident.id,
+                    video_id=payload.video_id,
+                    title=f"Collected {len(to_insert)} harmful evidence item{'s' if len(to_insert) != 1 else ''}"[:255],
+                    description=f"Preserved from \"{short_title}\" with SHA-256 verification.",
+                    category="severe-detection" if sev_label == "Severe" else "new-video",
+                    severity=sev_label,
+                    target_route="reports",
+                    is_read=False,
+                )
+            )
+        db.commit()
+        db.refresh(incident)
+        for ev in to_insert:
+            db.refresh(ev)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to persist collected video evidence for user_id=%s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not save collected evidence.",
+        ) from exc
+
+    all_records = list(
+        db.execute(
+            select(Evidence).where(
+                Evidence.user_id == user.id,
+                Evidence.incident_id == incident.id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    all_records.sort(key=lambda r: (_parse_sort_timestamp(r), r.id))
+
+    return CollectVideoEvidenceResponse(
+        incident=IncidentResponse(
+            id=incident.id,
+            title=incident.title,
+            description=incident.description,
+            status=incident.status,
+            created_at=ensure_utc(incident.created_at),
+            evidence_count=len(all_records),
+        ),
+        saved_count=len(to_insert),
+        skipped_duplicates=skipped_duplicates,
+        skipped_benign=skipped_benign,
+        skipped_unclassified=skipped_unclassified,
+        saved_evidence=[_to_evidence_response(item) for item in to_insert],
+        all_incident_evidence=[_to_evidence_response(item) for item in all_records],
+    )
+
+
 @router.get(
     "/evidence",
     response_model=list[EvidenceResponse],
-    summary="List evidence owned by the authenticated user",
+    summary="List evidence owned by the authenticated user (chronological timeline)",
 )
 def list_evidence(
     incident_id: int | None = Query(default=None, gt=0),
@@ -343,11 +644,8 @@ def list_evidence(
         _get_owned_incident(db, incident_id, user.id)
         stmt = stmt.where(Evidence.incident_id == incident_id)
 
-    records = (
-        db.execute(stmt.order_by(Evidence.captured_at.desc(), Evidence.id.desc()))
-        .scalars()
-        .all()
-    )
+    records = list(db.execute(stmt).scalars().all())
+    records.sort(key=lambda item: (_parse_sort_timestamp(item), item.id))
     return [_to_evidence_response(item) for item in records]
 
 
@@ -396,6 +694,21 @@ def create_report(
 
         for evidence in evidence_records:
             db.add(ReportEvidence(report_id=report.id, evidence_id=evidence.id))
+
+        if payload.status == "Generated":
+            rep_highest, _rep_counts = _compute_severity_metadata(evidence_records)
+            db.add(
+                MonitoringAlert(
+                    user_id=user.id,
+                    incident_id=incident.id,
+                    title=f"Report {report_number} generated"[:255],
+                    description=f"\"{payload.title}\" is ready to view or export as PDF.",
+                    category="report-status",
+                    severity=rep_highest or "Low",
+                    target_route="reports",
+                    is_read=False,
+                )
+            )
 
         db.commit()
         db.refresh(report)
@@ -461,7 +774,7 @@ def list_reports(
 @router.get(
     "/reports/{report_id}",
     response_model=ReportDetailResponse,
-    summary="Get a single report and its linked evidence",
+    summary="Get a single report and its linked evidence timeline",
 )
 def get_report(
     report_id: int,
@@ -599,6 +912,7 @@ def download_report_pdf(
     report = _get_owned_report(db, report_id, user.id)
     incident = _get_owned_incident(db, report.incident_id, user.id)
     evidence_records = _fetch_report_evidence(db, report.id, user.id)
+    highest_severity, severity_counts = _compute_severity_metadata(evidence_records)
 
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -614,14 +928,12 @@ def download_report_pdf(
     story = []
 
     story.append(Paragraph("HARMLOCK - CYBERCRIME REPORT", styles["Title"]))
-    story.append(Spacer(1, 12))
+    story.append(Spacer(1, 10))
 
     story.append(
         Paragraph(f"<b>Report Number:</b> {escape(report.report_number)}", styles["Normal"])
     )
-    story.append(
-        Paragraph(f"<b>Report Title:</b> {escape(report.title)}", styles["Normal"])
-    )
+    story.append(Paragraph(f"<b>Report Title:</b> {escape(report.title)}", styles["Normal"]))
     story.append(
         Paragraph(f"<b>Report Status:</b> {escape(report.status or 'Draft')}", styles["Normal"])
     )
@@ -631,19 +943,48 @@ def download_report_pdf(
             styles["Normal"],
         )
     )
-    story.append(Spacer(1, 12))
-
-    story.append(Paragraph("Incident Details", styles["Heading2"]))
-    story.append(
-        Paragraph(f"<b>Incident:</b> {escape(incident.title)}", styles["Normal"])
-    )
-    if incident.description:
+    if highest_severity:
+        breakdown = ", ".join(
+            f"{label}: {severity_counts[label]}"
+            for label in ("Severe", "Moderate", "Low", "Neither")
+            if severity_counts.get(label, 0) > 0
+        )
         story.append(
             Paragraph(
-                f"<b>Description:</b> {escape(incident.description)}",
+                f"<b>Highest ML Severity:</b> {escape(highest_severity)} ({escape(breakdown)})",
                 styles["Normal"],
             )
         )
+    story.append(Spacer(1, 12))
+
+    story.append(Paragraph("Incident &amp; Video Details", styles["Heading2"]))
+    story.append(Paragraph(f"<b>Incident:</b> {escape(incident.title)}", styles["Normal"]))
+    if incident.description:
+        story.append(
+            Paragraph(f"<b>Description:</b> {escape(incident.description)}", styles["Normal"])
+        )
+
+    first_vid = next(
+        (e for e in evidence_records if e.video_id or e.video_title or e.channel_name), None
+    )
+    if first_vid is not None:
+        if first_vid.video_title:
+            story.append(
+                Paragraph(f"<b>Video Title:</b> {escape(first_vid.video_title)}", styles["Normal"])
+            )
+        if first_vid.video_id:
+            story.append(
+                Paragraph(f"<b>Video ID:</b> {escape(first_vid.video_id)}", styles["Normal"])
+            )
+        if first_vid.channel_name or first_vid.channel_id:
+            ch_text = first_vid.channel_name or "Unknown channel"
+            if first_vid.channel_id:
+                ch_text += f" ({first_vid.channel_id})"
+            story.append(Paragraph(f"<b>Channel:</b> {escape(ch_text)}", styles["Normal"]))
+        if first_vid.video_url:
+            story.append(
+                Paragraph(f"<b>Video URL:</b> {escape(first_vid.video_url)}", styles["Normal"])
+            )
     story.append(Spacer(1, 12))
 
     story.append(Paragraph("Report Summary", styles["Heading2"]))
@@ -658,20 +999,46 @@ def download_report_pdf(
     )
     story.append(Spacer(1, 12))
 
-    story.append(Paragraph("Saved Digital Evidence", styles["Heading2"]))
+    story.append(
+        Paragraph("Preserved Digital Evidence Timeline (Chronological)", styles["Heading2"])
+    )
     if not evidence_records:
         story.append(Paragraph("No evidence records attached.", styles["Normal"]))
     else:
         for index, evidence in enumerate(evidence_records, start=1):
-            story.append(Paragraph(f"<b>Evidence {index}</b>", styles["Heading3"]))
+            story.append(Paragraph(f"<b>Evidence #{index}</b>", styles["Heading3"]))
+            author_display = (
+                evidence.author_name
+                if evidence.author_name and evidence.author_name == evidence.author_handle
+                else (
+                    f"{evidence.author_name} ({evidence.author_handle})"
+                    if evidence.author_name and evidence.author_handle
+                    else (evidence.author_name or evidence.author_handle or "N/A")
+                )
+            )
             details = [
                 ["Comment ID", evidence.comment_id or "N/A"],
-                ["Author", evidence.author_handle or "N/A"],
-                ["Comment", evidence.comment_text],
-                ["Video URL", evidence.video_url],
+                ["Author", author_display],
+                ["Published At", evidence.comment_published_at or "Not available"],
                 ["Captured At", str(ensure_utc(evidence.captured_at))],
-                ["SHA-256", evidence.sha256_hash],
+                ["ML Severity", evidence.ml_severity or "Not classified"],
+                [
+                    "ML Confidence",
+                    (
+                        f"{evidence.ml_confidence * 100:.1f}%"
+                        if evidence.ml_confidence is not None
+                        else "Not available"
+                    ),
+                ],
+                ["Video URL", evidence.comment_url or evidence.video_url],
+                ["Original Comment", evidence.comment_text],
+                ["SHA-256 Hash", evidence.sha256_hash],
             ]
+            if evidence.classification:
+                details.insert(6, ["Classification", evidence.classification])
+            if evidence.explanation:
+                details.insert(7, ["Explanation", evidence.explanation])
+
             table = Table(
                 [
                     [
@@ -680,7 +1047,7 @@ def download_report_pdf(
                     ]
                     for row in details
                 ],
-                colWidths=[35 * mm, 125 * mm],
+                colWidths=[38 * mm, 122 * mm],
             )
             table.setStyle(
                 TableStyle(
@@ -695,12 +1062,12 @@ def download_report_pdf(
             story.append(table)
             story.append(Spacer(1, 12))
 
-    story.append(Spacer(1, 20))
+    story.append(Spacer(1, 16))
     story.append(
         Paragraph(
-            "Generated by HarmLock. This is a system-generated "
-            "incident report for review; it is not an official "
-            "finding by a law-enforcement authority.",
+            "Generated by HarmLock. ML severity classifications are advisory automated "
+            "indicators only. This is a system-generated incident report for review; "
+            "it is not an official finding by a law-enforcement authority.",
             styles["Italic"],
         )
     )
@@ -717,3 +1084,107 @@ def download_report_pdf(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+# ---------------- ALERTS ----------------
+
+
+def _to_alert_response(alert: MonitoringAlert) -> AlertResponse:
+    return AlertResponse(
+        id=alert.id,
+        incident_id=alert.incident_id,
+        video_id=alert.video_id,
+        title=alert.title,
+        description=alert.description,
+        category=alert.category,
+        severity=alert.severity,
+        target_route=alert.target_route,
+        is_read=alert.is_read,
+        created_at=ensure_utc(alert.created_at),
+    )
+
+
+@router.get(
+    "/alerts",
+    response_model=list[AlertResponse],
+    summary="List genuine monitoring and report alerts for the authenticated user",
+)
+def list_alerts(
+    auth: tuple[User, UserSession] = Depends(get_current_session_user),
+    db: Session = Depends(get_db),
+):
+    user, _session_row = auth
+    rows = (
+        db.execute(
+            select(MonitoringAlert)
+            .where(MonitoringAlert.user_id == user.id)
+            .order_by(MonitoringAlert.created_at.desc(), MonitoringAlert.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return [_to_alert_response(row) for row in rows]
+
+
+@router.patch(
+    "/alerts/{alert_id}",
+    response_model=AlertResponse,
+    summary="Update read status of an alert owned by the authenticated user",
+)
+def update_alert(
+    alert_id: int,
+    payload: AlertUpdateRequest,
+    auth: tuple[User, UserSession] = Depends(get_current_session_user),
+    db: Session = Depends(get_db),
+):
+    user, _session_row = auth
+    alert = db.execute(
+        select(MonitoringAlert).where(
+            MonitoringAlert.id == alert_id,
+            MonitoringAlert.user_id == user.id,
+        )
+    ).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Alert not found.",
+        )
+    alert.is_read = payload.is_read
+    db.commit()
+    db.refresh(alert)
+    return _to_alert_response(alert)
+
+
+@router.post(
+    "/alerts/mark-all-read",
+    response_model=MessageResponse,
+    summary="Mark all alerts owned by the authenticated user as read",
+)
+def mark_all_alerts_read(
+    auth: tuple[User, UserSession] = Depends(get_current_session_user),
+    db: Session = Depends(get_db),
+):
+    user, _session_row = auth
+    db.query(MonitoringAlert).filter(
+        MonitoringAlert.user_id == user.id,
+        MonitoringAlert.is_read.is_(False),
+    ).update({"is_read": True}, synchronize_session=False)
+    db.commit()
+    return MessageResponse(message="All alerts marked as read.")
+
+
+@router.delete(
+    "/alerts",
+    response_model=MessageResponse,
+    summary="Clear all alerts owned by the authenticated user",
+)
+def clear_alerts(
+    auth: tuple[User, UserSession] = Depends(get_current_session_user),
+    db: Session = Depends(get_db),
+):
+    user, _session_row = auth
+    db.query(MonitoringAlert).filter(MonitoringAlert.user_id == user.id).delete(
+        synchronize_session=False
+    )
+    db.commit()
+    return MessageResponse(message="Alerts cleared.")

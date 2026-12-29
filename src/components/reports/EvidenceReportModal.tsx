@@ -3,13 +3,13 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckSquare,
+  Clock,
   Download,
   ExternalLink,
   Eye,
   FileCheck2,
   FileEdit,
   Loader2,
-  Plus,
   Save,
   ShieldCheck,
   Square,
@@ -17,13 +17,11 @@ import {
 import { useHarmLock } from '../../context/HarmLockContext';
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import {
-  createIncident,
   createReport,
   downloadBackendReportPdf,
   listEvidence,
   listIncidents,
   mapBackendReportToUi,
-  saveEvidence,
   updateReport,
   type BackendEvidence,
   type BackendIncident,
@@ -51,29 +49,25 @@ const LiveEvidenceReportModal: React.FC = () => {
     evidenceModal,
     closeEvidenceModal,
     upsertLocalReport,
+    navigate,
     pushToast,
   } = useHarmLock();
-  const { open, video: initialVideo, draftReport } = evidenceModal;
+  const {
+    open,
+    draftReport,
+    liveIncidentId,
+    liveInitialTitle,
+    liveInitialSummary,
+    livePreselectedEvidenceIds,
+  } = evidenceModal;
 
   const [incidents, setIncidents] = useState<BackendIncident[]>([]);
   const [incidentsLoading, setIncidentsLoading] = useState(false);
   const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(null);
-  const [showNewIncident, setShowNewIncident] = useState(false);
-  const [newIncTitle, setNewIncTitle] = useState('');
-  const [newIncDesc, setNewIncDesc] = useState('');
-  const [creatingIncident, setCreatingIncident] = useState(false);
 
   const [evidenceItems, setEvidenceItems] = useState<BackendEvidence[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<number[]>([]);
-
-  const [showAddEvidence, setShowAddEvidence] = useState(false);
-  const [evCommentId, setEvCommentId] = useState('');
-  const [evAuthorHandle, setEvAuthorHandle] = useState('');
-  const [evVideoUrl, setEvVideoUrl] = useState('');
-  const [evCommentText, setEvCommentText] = useState('');
-  const [evConfirmedGenuine, setEvConfirmedGenuine] = useState(false);
-  const [savingEvidence, setSavingEvidence] = useState(false);
 
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
@@ -101,7 +95,6 @@ const LiveEvidenceReportModal: React.FC = () => {
         );
       } else {
         setSelectedIncidentId(null);
-        setShowNewIncident(true);
       }
     } finally {
       setIncidentsLoading(false);
@@ -112,9 +105,6 @@ const LiveEvidenceReportModal: React.FC = () => {
     if (!open) {
       setGeneratedReport(null);
       setFormError(null);
-      setShowAddEvidence(false);
-      setShowNewIncident(false);
-      setEvConfirmedGenuine(false);
       return;
     }
 
@@ -126,23 +116,22 @@ const LiveEvidenceReportModal: React.FC = () => {
         .map((c) => c.backendEvidenceId)
         .filter((id): id is number => typeof id === 'number');
       setSelectedEvidenceIds(initialIds);
-      setEvVideoUrl(draftReport.videoUrl || '');
       void loadIncidentsForModal(draftReport.backendIncidentId ?? null);
+    } else if (liveIncidentId) {
+      setTitle(liveInitialTitle || '');
+      setSummary(liveInitialSummary || '');
+      setRemarks('');
+      setSelectedEvidenceIds(livePreselectedEvidenceIds || []);
+      void loadIncidentsForModal(liveIncidentId);
     } else {
-      setTitle(initialVideo?.title || '');
-      setSummary(
-        initialVideo
-          ? `Evidence review for "${initialVideo.title}" (${initialVideo.channelName}).`
-          : ''
-      );
+      setTitle('');
+      setSummary('');
       setRemarks('');
       setSelectedEvidenceIds([]);
-      setEvVideoUrl(initialVideo?.youtubeUrl || '');
-      setNewIncTitle(initialVideo?.title || '');
       void loadIncidentsForModal(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, draftReport?.id, initialVideo?.id]);
+  }, [open, draftReport?.id, liveIncidentId]);
 
   useEffect(() => {
     if (!open || !selectedIncidentId) {
@@ -156,11 +145,19 @@ const LiveEvidenceReportModal: React.FC = () => {
         const res = await listEvidence(selectedIncidentId);
         if (cancelled) return;
         if (!res.ok || !res.data) {
-          setFormError(res.error || 'Could not load saved evidence for this incident.');
+          setFormError(res.error || 'Could not load collected evidence timeline.');
           return;
         }
         setEvidenceItems(res.data);
-        setSelectedEvidenceIds((prev) => prev.filter((id) => res.data!.some((e) => e.id === id)));
+        setSelectedEvidenceIds((prev) => {
+          const valid = prev.filter((id) => res.data!.some((e) => e.id === id));
+          if (valid.length > 0) return valid;
+          // Auto-select harmful evidence when opening a freshly collected incident
+          if (!draftReport && res.data!.length > 0) {
+            return res.data!.map((e) => e.id);
+          }
+          return valid;
+        });
       } finally {
         if (!cancelled) setEvidenceLoading(false);
       }
@@ -168,91 +165,7 @@ const LiveEvidenceReportModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [open, selectedIncidentId]);
-
-  const handleCreateIncident = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (!newIncTitle.trim()) {
-      setFormError('Please enter an incident title.');
-      return;
-    }
-    setCreatingIncident(true);
-    try {
-      const res = await createIncident({
-        title: newIncTitle.trim(),
-        description: newIncDesc.trim() || null,
-      });
-      if (!res.ok || !res.data) {
-        setFormError(res.error || 'Could not create incident.');
-        return;
-      }
-      const created = res.data;
-      setIncidents((prev) => [created, ...prev]);
-      setSelectedIncidentId(created.id);
-      setShowNewIncident(false);
-      setNewIncTitle('');
-      setNewIncDesc('');
-      if (!title.trim()) setTitle(created.title);
-      pushToast({
-        variant: 'success',
-        title: 'Incident created',
-        description: `"${created.title}" is ready for genuine evidence collection.`,
-      });
-    } finally {
-      setCreatingIncident(false);
-    }
-  };
-
-  const handleSaveEvidence = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (!selectedIncidentId) {
-      setFormError('Create or select an incident before saving evidence.');
-      return;
-    }
-    if (!evCommentId.trim() || !evAuthorHandle.trim() || !evVideoUrl.trim() || !evCommentText.trim()) {
-      setFormError('Please fill in Comment ID, Author Handle, Video URL, and Comment Text.');
-      return;
-    }
-    if (!evConfirmedGenuine) {
-      setFormError(
-        'Please confirm this is genuine captured comment evidence (demo/sample comments cannot be saved).'
-      );
-      return;
-    }
-
-    setSavingEvidence(true);
-    try {
-      const res = await saveEvidence({
-        incident_id: selectedIncidentId,
-        comment_id: evCommentId.trim(),
-        author_handle: evAuthorHandle.trim(),
-        video_url: evVideoUrl.trim(),
-        comment_text: evCommentText,
-        is_demo: false,
-      });
-      if (!res.ok || !res.data) {
-        setFormError(res.error || 'Could not save evidence record.');
-        return;
-      }
-      const saved = res.data;
-      setEvidenceItems((prev) => [saved, ...prev]);
-      setSelectedEvidenceIds((prev) => [...prev, saved.id]);
-      setEvCommentId('');
-      setEvAuthorHandle('');
-      setEvCommentText('');
-      setEvConfirmedGenuine(false);
-      setShowAddEvidence(false);
-      pushToast({
-        variant: 'success',
-        title: 'Evidence preserved',
-        description: `SHA-256 hash recorded (${saved.sha256_hash.slice(0, 12)}…).`,
-      });
-    } finally {
-      setSavingEvidence(false);
-    }
-  };
+  }, [open, selectedIncidentId, draftReport]);
 
   const toggleEvidence = (id: number) => {
     setSelectedEvidenceIds((prev) =>
@@ -263,7 +176,9 @@ const LiveEvidenceReportModal: React.FC = () => {
   const handleSubmitReport = async (targetStatus: 'Draft' | 'Generated') => {
     setFormError(null);
     if (!selectedIncidentId) {
-      setFormError('Please create or select an incident first.');
+      setFormError(
+        'No incident with collected evidence selected. Use Search & Detect → Collect Evidence on a monitored video.'
+      );
       return;
     }
     if (!title.trim()) {
@@ -271,7 +186,7 @@ const LiveEvidenceReportModal: React.FC = () => {
       return;
     }
     if (targetStatus === 'Generated' && selectedEvidenceIds.length === 0) {
-      setFormError('Select at least one genuine saved evidence record to generate a report.');
+      setFormError('Select at least one collected evidence record to generate a report.');
       return;
     }
 
@@ -340,6 +255,10 @@ const LiveEvidenceReportModal: React.FC = () => {
     }
   };
 
+  const firstVideoMeta = evidenceItems.find(
+    (e) => e.video_title || e.video_id || e.channel_name || e.video_url
+  );
+
   return (
     <ModalDialog
       open={open}
@@ -350,9 +269,9 @@ const LiveEvidenceReportModal: React.FC = () => {
           ? `Report Generated — ${generatedReport.reportNumber}`
           : draftReport?.isLive
           ? `Edit Report — ${draftReport.reportNumber}`
-          : 'Collect Evidence & Create Report'
+          : 'Collected Evidence Timeline & Report'
       }
-      subtitle="Attach genuine SHA-256 hashed comment evidence to an incident. Synthetic demo comments are never submitted."
+      subtitle="Review evidence automatically collected from monitored YouTube videos and generate your cybercrime report."
       footer={
         generatedReport ? (
           <>
@@ -394,7 +313,7 @@ const LiveEvidenceReportModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={submittingReport}
+              disabled={submittingReport || !selectedIncidentId}
               onClick={() => void handleSubmitReport('Draft')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed"
             >
@@ -403,7 +322,7 @@ const LiveEvidenceReportModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={submittingReport}
+              disabled={submittingReport || !selectedIncidentId || selectedEvidenceIds.length === 0}
               onClick={() => void handleSubmitReport('Generated')}
               className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65 disabled:cursor-not-allowed"
             >
@@ -422,8 +341,9 @@ const LiveEvidenceReportModal: React.FC = () => {
         <div className="rounded-xl hl-pill-warning px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            <strong>Genuine Evidence Only:</strong> Saved comments are hashed with SHA-256 on the
-            backend and stored under your authenticated account. Do not enter sample or demo text.
+            <strong>Advisory Notice:</strong> Evidence is automatically collected from real YouTube
+            comments classified by ML and preserved with exact UTF-8 SHA-256 hashes. ML severity
+            labels are advisory indicators, not legal conclusions.
           </span>
         </div>
 
@@ -465,24 +385,14 @@ const LiveEvidenceReportModal: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Incident Selection / Creation */}
-            <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="live-inc-select"
-                  className="text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]"
-                >
-                  Incident Case
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowNewIncident((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {showNewIncident ? 'Cancel New Incident' : 'New Incident'}
-                </button>
-              </div>
+            {/* Incident Selector */}
+            <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-2.5">
+              <label
+                htmlFor="live-inc-select"
+                className="block text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]"
+              >
+                Monitored Video Incident
+              </label>
 
               {incidentsLoading ? (
                 <div className="flex items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
@@ -499,151 +409,116 @@ const LiveEvidenceReportModal: React.FC = () => {
                 >
                   {incidents.map((inc) => (
                     <option key={inc.id} value={inc.id}>
-                      {inc.title} ({inc.evidence_count} evidence item
+                      {inc.title} ({inc.evidence_count} collected item
                       {inc.evidence_count === 1 ? '' : 's'})
                     </option>
                   ))}
                 </select>
               ) : (
-                <p className="text-xs text-[var(--hl-text-muted)]">
-                  No incidents yet. Create your first incident below.
-                </p>
+                <div className="rounded-lg border border-dashed border-[var(--hl-border-strong)] p-3 text-xs text-[var(--hl-text-secondary)] flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    No evidence collected yet. Run YouTube monitoring in{' '}
+                    <strong className="text-[var(--hl-text)]">Search &amp; Detect</strong> and
+                    click <strong className="text-[var(--hl-text)]">Collect Evidence</strong> on any
+                    flagged video.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeEvidenceModal();
+                      navigate('search');
+                    }}
+                    className="hl-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    Go to Search &amp; Detect
+                  </button>
+                </div>
               )}
 
-              {showNewIncident && (
-                <form
-                  onSubmit={(e) => void handleCreateIncident(e)}
-                  className="rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface)] p-3 space-y-2.5"
-                >
-                  <input
-                    type="text"
-                    required
-                    maxLength={255}
-                    value={newIncTitle}
-                    onChange={(e) => setNewIncTitle(e.target.value)}
-                    placeholder="Incident title (e.g., Harassment thread on video X)"
-                    className="hl-input text-xs"
-                  />
-                  <textarea
-                    rows={2}
-                    maxLength={5000}
-                    value={newIncDesc}
-                    onChange={(e) => setNewIncDesc(e.target.value)}
-                    placeholder="Optional incident description..."
-                    className="hl-textarea text-xs"
-                  />
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={creatingIncident}
-                      className="hl-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65"
+              {firstVideoMeta && (
+                <div className="pt-2 border-t border-[var(--hl-border)] text-[11px] text-[var(--hl-text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {firstVideoMeta.video_title && (
+                    <span>
+                      Video:{' '}
+                      <strong className="text-[var(--hl-text)]">
+                        {firstVideoMeta.video_title}
+                      </strong>
+                    </span>
+                  )}
+                  {firstVideoMeta.video_id && (
+                    <span>
+                      ID:{' '}
+                      <span className="font-mono-code text-[var(--hl-text)]">
+                        {firstVideoMeta.video_id}
+                      </span>
+                    </span>
+                  )}
+                  {firstVideoMeta.channel_name && (
+                    <span>
+                      Channel:{' '}
+                      <strong className="text-[var(--hl-text)]">
+                        {firstVideoMeta.channel_name}
+                      </strong>
+                    </span>
+                  )}
+                  {firstVideoMeta.video_url && (
+                    <a
+                      href={firstVideoMeta.video_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
                     >
-                      {creatingIncident && <Loader2 className="w-3 h-3 animate-spin" />}
-                      Create Incident
-                    </button>
-                  </div>
-                </form>
+                      Open Video
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Genuine Evidence Selection / Creation */}
+            {/* Collected Evidence Timeline */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]">
-                  Saved Genuine Evidence ({selectedEvidenceIds.length} of {evidenceItems.length}{' '}
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
+                  Evidence Timeline ({selectedEvidenceIds.length} of {evidenceItems.length}{' '}
                   selected)
                 </h3>
-                <button
-                  type="button"
-                  disabled={!selectedIncidentId}
-                  onClick={() => setShowAddEvidence((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer disabled:opacity-50"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {showAddEvidence ? 'Close Evidence Form' : 'Add Genuine Evidence'}
-                </button>
-              </div>
-
-              {showAddEvidence && (
-                <form
-                  onSubmit={(e) => void handleSaveEvidence(e)}
-                  className="rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-3.5 space-y-2.5 text-xs"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      maxLength={255}
-                      value={evCommentId}
-                      onChange={(e) => setEvCommentId(e.target.value)}
-                      placeholder="Comment ID (e.g., Ugx123...)"
-                      className="hl-input text-xs"
-                    />
-                    <input
-                      type="text"
-                      required
-                      maxLength={255}
-                      value={evAuthorHandle}
-                      onChange={(e) => setEvAuthorHandle(e.target.value)}
-                      placeholder="Author handle (e.g., @username)"
-                      className="hl-input text-xs"
-                    />
-                  </div>
-                  <input
-                    type="url"
-                    required
-                    maxLength={2048}
-                    value={evVideoUrl}
-                    onChange={(e) => setEvVideoUrl(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    className="hl-input text-xs"
-                  />
-                  <textarea
-                    rows={3}
-                    required
-                    maxLength={10000}
-                    value={evCommentText}
-                    onChange={(e) => setEvCommentText(e.target.value)}
-                    placeholder="Paste exact original comment text to hash with SHA-256..."
-                    className="hl-textarea text-xs"
-                  />
-                  <label className="flex items-start gap-2 text-[11px] text-[var(--hl-text-secondary)] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={evConfirmedGenuine}
-                      onChange={(e) => setEvConfirmedGenuine(e.target.checked)}
-                      className="mt-0.5 accent-blue-500"
-                    />
-                    <span>
-                      I confirm this is genuine captured comment evidence, not sample or demo data.
-                    </span>
-                  </label>
-                  <div className="flex justify-end">
+                {evidenceItems.length > 0 && (
+                  <div className="flex items-center gap-2 text-xs">
                     <button
-                      type="submit"
-                      disabled={savingEvidence}
-                      className="hl-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65"
+                      type="button"
+                      onClick={() => setSelectedEvidenceIds(evidenceItems.map((e) => e.id))}
+                      className="text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
                     >
-                      {savingEvidence && <Loader2 className="w-3 h-3 animate-spin" />}
-                      Save &amp; Hash Evidence
+                      Select All
+                    </button>
+                    <span className="text-[var(--hl-text-muted)]">•</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEvidenceIds([])}
+                      className="text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+                    >
+                      Clear
                     </button>
                   </div>
-                </form>
-              )}
+                )}
+              </div>
 
               {evidenceLoading ? (
                 <div className="py-4 flex items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Loading evidence records…
+                  Loading collected evidence timeline…
                 </div>
               ) : evidenceItems.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-[var(--hl-border-strong)] p-4 text-xs text-[var(--hl-text-muted)] text-center">
-                  No genuine evidence saved for this incident yet. Click &ldquo;Add Genuine
-                  Evidence&rdquo; above to preserve a comment with a SHA-256 hash.
+                  No collected evidence for this incident yet. Click &ldquo;Collect Evidence&rdquo;
+                  on a monitored video in Search &amp; Detect to capture detected comments
+                  automatically.
                 </p>
               ) : (
-                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                  {evidenceItems.map((item) => {
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1 border-l-2 border-[var(--hl-border-strong)] pl-3 ml-1">
+                  {evidenceItems.map((item, idx) => {
                     const checked = selectedEvidenceIds.includes(item.id);
                     return (
                       <div
@@ -675,11 +550,28 @@ const LiveEvidenceReportModal: React.FC = () => {
                           <div className="flex-1 min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-semibold text-[var(--hl-text)]">
-                                {item.author_handle || 'Author'}{' '}
+                                <span className="text-[var(--hl-accent-fg)] mr-1">#{idx + 1}</span>
+                                {item.author_name || item.author_handle || 'Author'}{' '}
                                 <span className="font-mono-code text-[10px] text-[var(--hl-text-muted)]">
                                   ({item.comment_id || `EV-${item.id}`})
                                 </span>
                               </span>
+                              <div className="flex items-center gap-1.5">
+                                {item.ml_confidence !== null && item.ml_confidence !== undefined && (
+                                  <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
+                                    {(item.ml_confidence * 100).toFixed(1)}%
+                                  </span>
+                                )}
+                                {item.ml_severity && (
+                                  <SeverityBadge severity={item.ml_severity} size="sm" />
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-[10px] text-[var(--hl-text-secondary)] flex flex-wrap gap-x-3 gap-y-0.5">
+                              {item.comment_published_at && (
+                                <span>Published: {item.comment_published_at}</span>
+                              )}
+                              <span>Captured: {new Date(item.captured_at).toLocaleString()}</span>
                             </div>
                             <p className="text-[var(--hl-text)] leading-relaxed">
                               &ldquo;{item.comment_text}&rdquo;

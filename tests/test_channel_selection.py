@@ -94,6 +94,11 @@ class TestSafeChannelSelection(unittest.TestCase):
             calls.append((endpoint, params))
             if endpoint == ys.CHANNELS_ENDPOINT:
                 return {"items": [_channel_list_item(CID_1, title="Civic Voices")]}
+            if endpoint == ys.VIDEOS_ENDPOINT:
+                return {"items": [{
+                    "id": VID_1,
+                    "statistics": {"commentCount": "0"}
+                }]}
             return {"items": [_video_item(VID_1, CID_1)]}
 
         with patch.object(ys, "_api_get_json", side_effect=fake_api), patch.object(
@@ -240,6 +245,11 @@ class TestSafeChannelSelection(unittest.TestCase):
         def step2_api(endpoint, params, api_key):
             if endpoint == ys.CHANNELS_ENDPOINT:
                 return {"items": [_channel_list_item(selected_id, title="Kerala News")]}
+            if endpoint == ys.VIDEOS_ENDPOINT:
+                return {"items": [{
+                    "id": VID_1,
+                    "statistics": {"commentCount": "0"}
+                }]}
             return {"items": [_video_item(VID_1, selected_id)]}
 
         with patch.object(ys, "_api_get_json", side_effect=step2_api), patch.object(

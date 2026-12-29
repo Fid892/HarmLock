@@ -1,5 +1,16 @@
-import { API_CONFIG, apiRequest, isLiveBackendConfigured, type ApiResult } from './apiClient';
-import type { CybercrimeReport, ReportEvidenceComment } from '../types/harmlock';
+import {
+  apiRequest,
+  getEffectiveApiBaseUrl,
+  isLiveBackendConfigured,
+  type ApiResult,
+} from './apiClient';
+import type {
+  CybercrimeReport,
+  NavRoute,
+  NotificationItem,
+  ReportEvidenceComment,
+  SeverityLevel,
+} from '../types/harmlock';
 
 export type BackendReportStatus = 'Draft' | 'Generated';
 
@@ -15,10 +26,21 @@ export interface BackendIncident {
 export interface BackendEvidence {
   id: number;
   incident_id: number;
+  video_id: string | null;
+  video_title: string | null;
+  channel_id: string | null;
+  channel_name: string | null;
   comment_id: string | null;
   comment_text: string;
+  author_name: string | null;
   author_handle: string | null;
   video_url: string;
+  comment_url: string | null;
+  comment_published_at: string | null;
+  ml_severity: SeverityLevel | null;
+  ml_confidence: number | null;
+  classification: string | null;
+  explanation: string | null;
   captured_at: string;
   sha256_hash: string;
   is_demo: boolean;
@@ -34,7 +56,12 @@ export interface BackendReportSummary {
   remarks: string;
   status: BackendReportStatus;
   evidence_count: number;
+  video_id: string | null;
+  video_title: string | null;
+  channel_name: string | null;
   video_url: string | null;
+  highest_severity: SeverityLevel | null;
+  severity_counts: Record<string, number>;
   created_at: string;
   updated_at: string;
 }
@@ -56,6 +83,44 @@ export interface SaveEvidencePayload {
   author_handle: string;
   video_url: string;
   is_demo?: boolean;
+}
+
+export interface DetectedCommentEvidencePayload {
+  comment_id: string;
+  comment_text: string;
+  author_name?: string | null;
+  author_handle?: string | null;
+  comment_url?: string | null;
+  published_at?: string | null;
+  ml_severity?: SeverityLevel | null;
+  ml_confidence?: number | null;
+  classification?: string | null;
+  explanation?: string | null;
+  is_demo?: boolean;
+}
+
+export interface CollectVideoEvidencePayload {
+  incident_id?: number | null;
+  incident_title?: string | null;
+  incident_description?: string | null;
+  video_id: string;
+  video_title: string;
+  channel_id?: string | null;
+  channel_name?: string | null;
+  video_url: string;
+  comments: DetectedCommentEvidencePayload[];
+  include_benign?: boolean;
+  selected_comment_ids?: string[] | null;
+}
+
+export interface CollectVideoEvidenceResponse {
+  incident: BackendIncident;
+  saved_count: number;
+  skipped_duplicates: number;
+  skipped_benign: number;
+  skipped_unclassified: number;
+  saved_evidence: BackendEvidence[];
+  all_incident_evidence: BackendEvidence[];
 }
 
 export interface CreateReportPayload {
@@ -91,13 +156,27 @@ function formatBackendTimestamp(iso: string): string {
 export function mapBackendEvidenceToUi(item: BackendEvidence): ReportEvidenceComment {
   return {
     backendEvidenceId: item.id,
+    videoId: item.video_id || undefined,
+    videoTitle: item.video_title || undefined,
+    channelId: item.channel_id || undefined,
+    channelName: item.channel_name || undefined,
     commentId: item.comment_id || `EV-${item.id}`,
-    authorName: item.author_handle || 'Unknown Author',
-    authorHandle: item.author_handle || 'N/A',
+    authorName: item.author_name || item.author_handle || 'Unknown Author',
+    authorHandle: item.author_handle || item.author_name || 'N/A',
     commentText: item.comment_text,
-    publishedAt: formatBackendTimestamp(item.captured_at),
-    classification: 'Preserved Digital Evidence (SHA-256 verified)',
-    severity: 'Moderate',
+    publishedAt: item.comment_published_at || formatBackendTimestamp(item.captured_at),
+    commentPublishedAt: item.comment_published_at || undefined,
+    capturedAt: formatBackendTimestamp(item.captured_at),
+    commentUrl: item.comment_url || item.video_url,
+    classification: item.classification || (item.ml_severity ? `ML Severity: ${item.ml_severity}` : 'Preserved Digital Evidence'),
+    severity: item.ml_severity || 'Neither',
+    mlSeverity: item.ml_severity || undefined,
+    confidenceScore:
+      item.ml_confidence !== null && item.ml_confidence !== undefined
+        ? Math.round(item.ml_confidence * 1000) / 10
+        : undefined,
+    mlConfidence: item.ml_confidence ?? undefined,
+    explanation: item.explanation || undefined,
     sha256Hash: item.sha256_hash,
     isDemo: item.is_demo,
   };
@@ -114,16 +193,22 @@ export function mapBackendReportToUi(
     id: `api-rep-${report.report_id}`,
     backendReportId: report.report_id,
     backendIncidentId: report.incident_id,
+    backendVideoId: report.video_id || undefined,
+    backendChannelName: report.channel_name || undefined,
+    severityCounts: report.severity_counts || undefined,
     isLive: true,
     reportNumber: report.report_number,
     title: report.title,
     status: report.status === 'Generated' ? 'Generated' : 'Draft',
-    videoId: `incident-${report.incident_id}`,
-    videoTitle: report.incident_title,
+    videoId: report.video_id || `incident-${report.incident_id}`,
+    videoTitle: report.video_title || report.incident_title,
     videoUrl: firstVideoUrl,
-    channelName: `${report.evidence_count} evidence item${report.evidence_count === 1 ? '' : 's'}`,
+    channelName:
+      report.channel_name ||
+      `${report.evidence_count} evidence item${report.evidence_count === 1 ? '' : 's'}`,
     videoPublishedAt: formatBackendTimestamp(report.created_at),
-    highestSeverity: 'Moderate',
+    highestSeverity: report.highest_severity || 'Neither',
+    hasMlSeverity: Boolean(report.highest_severity),
     selectedComments: evidenceList,
     incidentSummary: report.summary || '',
     userRemarks: report.remarks || '',
@@ -155,6 +240,15 @@ export async function saveEvidence(
   return apiRequest<BackendEvidence>('/api/evidence', {
     method: 'POST',
     body: JSON.stringify({ ...payload, is_demo: false }),
+  });
+}
+
+export async function collectVideoEvidence(
+  payload: CollectVideoEvidencePayload
+): Promise<ApiResult<CollectVideoEvidenceResponse>> {
+  return apiRequest<CollectVideoEvidenceResponse>('/api/evidence/collect-video', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 
@@ -207,6 +301,78 @@ export async function deleteReportApi(
   });
 }
 
+export interface BackendAlert {
+  id: number;
+  incident_id: number | null;
+  video_id: string | null;
+  title: string;
+  description: string;
+  category: string;
+  severity: string;
+  target_route: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+const VALID_ALERT_CATEGORIES: NotificationItem['category'][] = [
+  'new-video',
+  'severe-detection',
+  'channel-comment',
+  'monitoring-update',
+  'report-status',
+  'channel-auth',
+];
+
+const VALID_ALERT_SEVERITIES: SeverityLevel[] = ['Severe', 'Moderate', 'Low', 'Neither'];
+
+export function mapBackendAlertToUi(alert: BackendAlert): NotificationItem {
+  const category = VALID_ALERT_CATEGORIES.includes(alert.category as NotificationItem['category'])
+    ? (alert.category as NotificationItem['category'])
+    : 'monitoring-update';
+  const severity = VALID_ALERT_SEVERITIES.includes(alert.severity as SeverityLevel)
+    ? (alert.severity as SeverityLevel)
+    : 'Low';
+  const targetRoute = (alert.target_route || 'dashboard') as NavRoute;
+
+  return {
+    id: `api-alert-${alert.id}`,
+    title: alert.title,
+    description: alert.description,
+    category,
+    severity,
+    timestamp: formatBackendTimestamp(alert.created_at),
+    read: alert.is_read,
+    roleScope: 'both',
+    targetRoute,
+  };
+}
+
+export async function listAlerts(): Promise<ApiResult<BackendAlert[]>> {
+  return apiRequest<BackendAlert[]>('/api/alerts', { method: 'GET' });
+}
+
+export async function updateAlertReadApi(
+  alertId: number,
+  isRead: boolean
+): Promise<ApiResult<BackendAlert>> {
+  return apiRequest<BackendAlert>(`/api/alerts/${alertId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_read: isRead }),
+  });
+}
+
+export async function markAllAlertsReadApi(): Promise<ApiResult<{ message: string }>> {
+  return apiRequest<{ message: string }>('/api/alerts/mark-all-read', {
+    method: 'POST',
+  });
+}
+
+export async function clearAlertsApi(): Promise<ApiResult<{ message: string }>> {
+  return apiRequest<{ message: string }>('/api/alerts', {
+    method: 'DELETE',
+  });
+}
+
 export async function downloadBackendReportPdf(
   reportId: number,
   reportNumber?: string
@@ -219,7 +385,7 @@ export async function downloadBackendReportPdf(
   }
 
   try {
-    const response = await fetch(`${API_CONFIG.baseUrl}/api/reports/${reportId}/pdf`, {
+    const response = await fetch(`${getEffectiveApiBaseUrl()}/api/reports/${reportId}/pdf`, {
       method: 'GET',
       credentials: 'include',
     });

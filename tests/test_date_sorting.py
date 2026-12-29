@@ -234,8 +234,21 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
             _raw_video("vidOLD00001", "Malala speech", "2026-01-15T00:00:00Z"),
             _raw_video("vidNEW00002", "Education panel", "2026-12-20T00:00:00Z", "Mentions Malala"),
         ]
+        def fake_api(endpoint, params, api_key):
+            if endpoint == ys.VIDEOS_ENDPOINT:
+                return {
+                    "items": [
+                        {
+                            "id": item["id"]["videoId"],
+                            "statistics": {"commentCount": "0"},
+                        }
+                        for item in items
+                    ]
+                }
+            return {"items": items}
+
         with patch.object(cli, "load_api_key", return_value=FAKE_KEY), patch.object(
-            ys, "_api_get_json", return_value={"items": items}
+            ys, "_api_get_json", side_effect=fake_api
         ), patch.object(pl, "fetch_video_comments", side_effect=lambda api_key, video_id, **k: _ok_comments(video_id)):
             buf_j = io.StringIO()
             with contextlib.redirect_stdout(buf_j):

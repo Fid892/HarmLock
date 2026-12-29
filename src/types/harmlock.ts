@@ -121,13 +121,22 @@ export interface DetectedVideo {
 
 export interface ReportEvidenceComment {
   backendEvidenceId?: number;
+  videoId?: string;
+  videoTitle?: string;
+  channelId?: string;
+  channelName?: string;
   commentId: string;
   authorName: string;
   authorHandle: string;
   commentText: string;
   publishedAt: string;
+  commentPublishedAt?: string;
+  capturedAt?: string;
+  commentUrl?: string;
   classification: string;
   severity: SeverityLevel;
+  mlSeverity?: SeverityLevel;
+  mlConfidence?: number;
   confidenceScore?: number;
   explanation?: string;
   sha256Hash?: string;
@@ -141,6 +150,10 @@ export interface CybercrimeReport {
   id: string;
   backendReportId?: number;
   backendIncidentId?: number;
+  backendVideoId?: string;
+  backendChannelName?: string;
+  severityCounts?: Record<string, number>;
+  hasMlSeverity?: boolean;
   isLive?: boolean;
   reportNumber: string;
   title: string;

@@ -7,7 +7,7 @@ from typing import Dict, Literal
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -40,16 +40,45 @@ SeverityLabel = Literal["Neither", "Low", "Moderate", "Severe"]
 def _parse_allowed_origins() -> list[str]:
     raw = os.getenv(
         "ALLOWED_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173",
     )
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _ensure_evidence_metadata_columns() -> None:
+    """Safely add nullable evidence metadata columns on existing databases."""
+    inspector = inspect(engine)
+    if not inspector.has_table("evidence"):
+        return
+
+    existing_cols = {col["name"] for col in inspector.get_columns("evidence")}
+    backend_name = get_database_backend()
+    float_type = "DOUBLE PRECISION" if backend_name == "postgresql" else "REAL"
+    col_defs = {
+        "video_id": "VARCHAR(64)",
+        "video_title": "VARCHAR(500)",
+        "channel_id": "VARCHAR(128)",
+        "channel_name": "VARCHAR(255)",
+        "author_name": "VARCHAR(255)",
+        "comment_url": "TEXT",
+        "comment_published_at": "VARCHAR(100)",
+        "ml_severity": "VARCHAR(32)",
+        "ml_confidence": float_type,
+        "classification": "VARCHAR(255)",
+        "explanation": "TEXT",
+    }
+    with engine.begin() as conn:
+        for col_name, col_type in col_defs.items():
+            if col_name not in existing_cols:
+                conn.execute(text(f"ALTER TABLE evidence ADD COLUMN {col_name} {col_type}"))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Ensure database tables exist on startup (PostgreSQL or local SQLite fallback).
+    # Ensure database tables and newer nullable evidence columns exist on startup.
     try:
         Base.metadata.create_all(bind=engine)
+        _ensure_evidence_metadata_columns()
     except SQLAlchemyError as exc:
         logger.warning("Database initialization skipped/failed during startup: %s", exc)
     yield
@@ -92,6 +121,7 @@ class YouTubeDetectRequest(BaseModel):
     max_reply_pages_per_parent: int = Field(default=2, ge=1, le=10)
     max_total_reply_pages: int = Field(default=10, ge=1, le=50)
     classify_comments: bool = True
+    exclude_irrelevant: bool = True
 
 
 app = FastAPI(
@@ -195,7 +225,10 @@ def detect_youtube_cyberbullying(payload: YouTubeDetectRequest):
     accepted from or returned to clients.
     """
     try:
-        return run_youtube_detection_with_ml(**payload.model_dump())
+        return run_youtube_detection_with_ml(
+            **payload.model_dump(),
+            sort_by_severity=True,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except YouTubeConfigurationError as exc:

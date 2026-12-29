@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
+  CheckCircle2,
   ExternalLink,
   FileText,
   Loader2,
@@ -23,6 +24,15 @@ import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import { predictCommentSeverity, type MLPredictionResponse } from '../../services/mlService';
+import {
+  getFriendlyYouTubeError,
+  runYouTubeDetection,
+  sortVideosBySeverity,
+  type DetectedYouTubeVideo,
+  type VideoMetadataMatch,
+  type YouTubeChannelOption,
+  type YouTubeSearchSummary,
+} from '../../services/youtubeDetectionService';
 import type { MonitoringMode, SeverityLevel } from '../../types/harmlock';
 
 const SEVERITY_ORDER: Record<SeverityLevel, number> = {
@@ -41,9 +51,49 @@ const PROBABILITY_BAR_COLOR: Record<SeverityLevel, string> = {
   Neither: 'var(--hl-neither-fg)',
 };
 
+function getRelevanceBadge(meta?: VideoMetadataMatch | string): {
+  label: string;
+  className: string;
+  title?: string;
+} | null {
+  if (!meta || typeof meta === 'string') return null;
+  if (meta.matchLevel === 'strong') {
+    const places = meta.personMatchedIn?.length ? ` (${meta.personMatchedIn.join(', ')})` : '';
+    return {
+      label: `Strong match${places}`,
+      className: 'hl-pill-success',
+      title: meta.disclaimer,
+    };
+  }
+  if (meta.matchLevel === 'weak') {
+    return {
+      label: 'Weak match',
+      className: 'hl-pill-warning',
+      title: meta.disclaimer,
+    };
+  }
+  if (meta.matchLevel === 'not_applicable' && (meta.matchedKeywordTerms?.length || 0) > 0) {
+    const kwPlaces = meta.keywordMatchedIn?.length ? ` (${meta.keywordMatchedIn.join(', ')})` : '';
+    return {
+      label: `Keyword match${kwPlaces}`,
+      className: 'hl-pill-violet',
+      title: meta.disclaimer,
+    };
+  }
+  return null;
+}
+
 export const SearchDetectPage: React.FC = () => {
-  const { videos, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
+  const {
+    videos,
+    recordLiveDetectionResults,
+    clearLiveDetectionResults,
+    collectEvidenceForYouTubeVideo,
+    openEvidenceModalForVideo,
+    addMonitoredIncident,
+  } = useHarmLock();
   const isLive = isLiveBackendConfigured();
+  const searchRequestIdRef = useRef(0);
 
   // Single Comment ML Analysis state (POST /api/ml/predict)
   const [commentText, setCommentText] = useState('');
@@ -54,18 +104,33 @@ export const SearchDetectPage: React.FC = () => {
 
   const [personName, setPersonName] = useState('');
   const [channelName, setChannelName] = useState('');
-  const [keyword, setKeyword] = useState('Early Money');
+  const [keyword, setKeyword] = useState(isLive ? '' : 'Early Money');
   const [monitoringMode, setMonitoringMode] = useState<MonitoringMode>('from-date');
   const [fromDate, setFromDate] = useState('2026-10-01');
+  const [searchOrder, setSearchOrder] = useState<'relevance' | 'date'>('relevance');
+  const [includeReplies, setIncludeReplies] = useState(false);
 
   const [validationError, setValidationError] = useState('');
   const [loading, setLoading] = useState(false);
   const [simulatedError, setSimulatedError] = useState<string | null>(null);
-  const [hasSearched, setHasSearched] = useState(true);
+  const [liveSearchError, setLiveSearchError] = useState<{
+    title: string;
+    description: string;
+  } | null>(null);
+  const [liveWarning, setLiveWarning] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [liveStatusMessage, setLiveStatusMessage] = useState<string>('');
+  const [liveSelectedChannel, setLiveSelectedChannel] = useState<YouTubeChannelOption | null>(null);
+  const [liveChannelOptions, setLiveChannelOptions] = useState<YouTubeChannelOption[]>([]);
+  const [liveSummary, setLiveSummary] = useState<YouTubeSearchSummary | null>(null);
+  // Start empty in Live Mode so stale results from a previous search are never shown.
+  const [liveResults, setLiveResults] = useState<DetectedYouTubeVideo[]>([]);
+  const [collectingVideoId, setCollectingVideoId] = useState<string | null>(null);
+  const [hasSearched, setHasSearched] = useState(!isLive);
   const [appliedFilter, setAppliedFilter] = useState({
     personName: '',
     channelName: '',
-    keyword: 'Early Money',
+    keyword: isLive ? '' : 'Early Money',
     monitoringMode: 'from-date' as MonitoringMode,
     fromDate: '2026-10-01',
   });
@@ -112,15 +177,120 @@ export const SearchDetectPage: React.FC = () => {
       });
   }, [appliedFilter, hasSearched, publicVideos]);
 
-  const handleSearch = (e: React.FormEvent) => {
+  const executeLiveSearch = async (channelOverride?: string) => {
+    const trimmedPerson = personName.trim();
+    const trimmedChannel = (channelOverride ?? channelName).trim();
+    const trimmedKeyword = keyword.trim();
+
+    if (!trimmedPerson && !trimmedChannel && !trimmedKeyword) {
+      setValidationError(
+        'Please enter at least a person name, channel name, or issue/keyword to search.'
+      );
+      return;
+    }
+
+    if (channelOverride) {
+      setChannelName(channelOverride);
+    }
+
+    const requestId = ++searchRequestIdRef.current;
+    setValidationError('');
+    setSimulatedError(null);
+    setLiveSearchError(null);
+    setLiveWarning(null);
+    setLiveStatus(null);
+    setLiveStatusMessage('');
+    setLiveSelectedChannel(null);
+    setLiveChannelOptions([]);
+    setLiveSummary(null);
+    setLiveResults([]);
+    setHasSearched(false);
+    clearLiveDetectionResults();
+    setLoading(true);
+
+    const requestPayload = {
+      person_name: trimmedPerson,
+      channel_name: trimmedChannel,
+      keyword: trimmedKeyword,
+      monitoring_mode: monitoringMode,
+      from_date: monitoringMode === 'from-date' ? fromDate : '',
+      search_order: searchOrder,
+      include_replies: includeReplies,
+      classify_comments: true,
+      exclude_irrelevant: true,
+    };
+
+    try {
+      const res = await runYouTubeDetection(requestPayload);
+      if (requestId !== searchRequestIdRef.current) return;
+
+      setHasSearched(true);
+      if (!res.ok || !res.data) {
+        setLiveSearchError(getFriendlyYouTubeError(res.data, res.error));
+        return;
+      }
+
+      const data = res.data;
+      setLiveStatus(data.status || 'ok');
+      setLiveStatusMessage(data.message || '');
+      setLiveSelectedChannel(data.selectedChannel || null);
+      setLiveChannelOptions(Array.isArray(data.channelOptions) ? data.channelOptions : []);
+      setLiveSummary(data.summary || null);
+
+      if (
+        data.status === 'search_failed' ||
+        data.status === 'quota_exceeded' ||
+        data.status === 'rate_limited'
+      ) {
+        setLiveSearchError(getFriendlyYouTubeError(data));
+        return;
+      }
+
+      if (
+        data.status === 'channel_confirmation_required' ||
+        data.status === 'ambiguous_channel' ||
+        data.status === 'channel_not_found'
+      ) {
+        setLiveResults([]);
+        return;
+      }
+
+      const sorted = sortVideosBySeverity(data.videos || []);
+      setLiveResults(sorted);
+      recordLiveDetectionResults(sorted, requestPayload);
+
+      if (data.mlError) {
+        setLiveWarning(
+          `Relevant YouTube videos were retrieved, but ML classification was unavailable: ${data.mlError}`
+        );
+      } else if (data.status === 'partial') {
+        setLiveWarning(
+          data.message || 'Search completed with partial comment or reply results.'
+        );
+      }
+    } finally {
+      if (requestId === searchRequestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError('');
     setSimulatedError(null);
+    setLiveSearchError(null);
+    setLiveWarning(null);
 
     if (!personName.trim() && !channelName.trim() && !keyword.trim()) {
       setValidationError(
         'Please enter at least a person name, channel name, or issue/keyword to search.'
       );
+      return;
+    }
+
+    if (isLive) {
+      await executeLiveSearch();
       return;
     }
 
@@ -138,12 +308,33 @@ export const SearchDetectPage: React.FC = () => {
     }, 280);
   };
 
+  const handleCollectLiveEvidence = async (video: DetectedYouTubeVideo) => {
+    setCollectingVideoId(video.videoId);
+    try {
+      await collectEvidenceForYouTubeVideo(video);
+    } finally {
+      setCollectingVideoId(null);
+    }
+  };
+
   const handleReset = () => {
+    searchRequestIdRef.current += 1;
+    setLoading(false);
     setPersonName('');
     setChannelName('');
     setKeyword('');
+    setSearchOrder('relevance');
     setValidationError('');
     setSimulatedError(null);
+    setLiveSearchError(null);
+    setLiveWarning(null);
+    setLiveStatus(null);
+    setLiveStatusMessage('');
+    setLiveSelectedChannel(null);
+    setLiveChannelOptions([]);
+    setLiveSummary(null);
+    setLiveResults([]);
+    clearLiveDetectionResults();
     setAppliedFilter({
       personName: '',
       channelName: '',
@@ -382,19 +573,21 @@ export const SearchDetectPage: React.FC = () => {
           <h2 className="text-sm font-bold text-[var(--hl-text)]">
             Search for a Person / Issue / Keyword
           </h2>
-          <button
-            type="button"
-            onClick={() =>
-              setSimulatedError((prev) =>
-                prev
-                  ? null
-                  : 'YouTube Data API search quota temporarily unavailable (Demo error state test).'
-              )
-            }
-            className="text-[11px] font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
-          >
-            {simulatedError ? 'Clear Error State' : 'Test Error State'}
-          </button>
+          {!isLive && (
+            <button
+              type="button"
+              onClick={() =>
+                setSimulatedError((prev) =>
+                  prev
+                    ? null
+                    : 'YouTube Data API search quota temporarily unavailable (Demo error state test).'
+                )
+              }
+              className="text-[11px] font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+            >
+              {simulatedError ? 'Clear Error State' : 'Test Error State'}
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSearch} className="space-y-4">
@@ -439,7 +632,7 @@ export const SearchDetectPage: React.FC = () => {
                     setChannelName(e.target.value);
                     setValidationError('');
                   }}
-                  placeholder="e.g., Civic Pulse Reports"
+                  placeholder="e.g., @TEDx, UC..., or channel name"
                   className="hl-input pl-9"
                 />
               </div>
@@ -506,6 +699,35 @@ export const SearchDetectPage: React.FC = () => {
                   />
                 </div>
               )}
+              {isLive && (
+                <>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="sd-order" className="text-[var(--hl-text-secondary)]">
+                      Order:
+                    </label>
+                    <select
+                      id="sd-order"
+                      value={searchOrder}
+                      onChange={(e) =>
+                        setSearchOrder(e.target.value === 'date' ? 'date' : 'relevance')
+                      }
+                      className="hl-input w-auto py-1.5 text-xs"
+                    >
+                      <option value="relevance">Most Relevant</option>
+                      <option value="date">Newest First</option>
+                    </select>
+                  </div>
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--hl-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={includeReplies}
+                      onChange={(e) => setIncludeReplies(e.target.checked)}
+                      className="rounded accent-indigo-600"
+                    />
+                    Include replies
+                  </label>
+                </>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -548,23 +770,99 @@ export const SearchDetectPage: React.FC = () => {
       {/* Search Results */}
       <section className="hl-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-[var(--hl-text)]">Search Results</h2>
+          <h2 className="text-base font-bold text-[var(--hl-text)]">
+            {isLive ? 'Monitored Video Results (Ranked by Severity)' : 'Search Results'}
+          </h2>
           <span className="text-xs font-semibold text-[var(--hl-text-secondary)] tabular-nums">
-            Total Videos : {loading || simulatedError ? '—' : filteredResults.length}
+            Total Videos :{' '}
+            {loading ||
+            simulatedError ||
+            liveSearchError ||
+            (isLive &&
+              (liveStatus === 'channel_confirmation_required' ||
+                liveStatus === 'ambiguous_channel' ||
+                liveStatus === 'channel_not_found'))
+              ? '—'
+              : isLive
+              ? liveResults.length
+              : filteredResults.length}
           </span>
         </div>
 
-        {simulatedError ? (
+        {isLive && liveWarning && !liveSearchError && (
+          <div className="rounded-xl hl-pill-warning px-3.5 py-2.5 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{liveWarning}</span>
+          </div>
+        )}
+
+        {isLive && liveSelectedChannel && !loading && !liveSearchError && (
+          <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[var(--hl-text)]">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Verified channel filter:{' '}
+                <strong>{liveSelectedChannel.title || liveSelectedChannel.channelId}</strong>
+                {liveSelectedChannel.handle ? ` (${liveSelectedChannel.handle})` : ''}
+              </span>
+              <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)]">
+                {liveSelectedChannel.channelId}
+              </span>
+            </div>
+            <a
+              href={liveSelectedChannel.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline font-medium"
+            >
+              Open Channel
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        )}
+
+        {isLive &&
+          !loading &&
+          !liveSearchError &&
+          hasSearched &&
+          liveSummary &&
+          ((liveSummary.excludedIrrelevantCount || 0) > 0 ||
+            (liveSummary.excludedBeforeDateCount || 0) > 0 ||
+            (liveSummary.excludedWrongChannelCount || 0) > 0) && (
+            <p className="text-[11px] text-[var(--hl-text-muted)]">
+              Relevance guard inspected {liveSummary.rawCandidatesCount ?? liveResults.length}{' '}
+              candidate video(s) and excluded{' '}
+              {[
+                (liveSummary.excludedIrrelevantCount || 0) > 0
+                  ? `${liveSummary.excludedIrrelevantCount} unrelated`
+                  : '',
+                (liveSummary.excludedBeforeDateCount || 0) > 0
+                  ? `${liveSummary.excludedBeforeDateCount} before start date`
+                  : '',
+                (liveSummary.excludedWrongChannelCount || 0) > 0
+                  ? `${liveSummary.excludedWrongChannelCount} from another channel`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(', ')}{' '}
+              before comment fetching and ML classification.
+            </p>
+          )}
+
+        {simulatedError || liveSearchError ? (
           <ErrorState
-            title="Search Request Failed"
-            description={simulatedError}
+            title={liveSearchError?.title || 'Search Request Failed'}
+            description={liveSearchError?.description || simulatedError || ''}
             action={
               <button
                 type="button"
-                onClick={() => setSimulatedError(null)}
+                onClick={() => {
+                  setSimulatedError(null);
+                  setLiveSearchError(null);
+                }}
                 className="rounded-lg bg-red-600 hover:bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
               >
-                Retry Search
+                Dismiss
               </button>
             }
           />
@@ -573,8 +871,244 @@ export const SearchDetectPage: React.FC = () => {
         ) : !hasSearched ? (
           <EmptyState
             title="Ready to Search Public YouTube Content"
-            description="Enter a person name, channel name, or keyword above and click Search."
+            description="Enter a person name, channel name (@handle or UC... ID), or keyword above and click Search."
           />
+        ) : isLive &&
+          (liveStatus === 'channel_confirmation_required' ||
+            liveStatus === 'ambiguous_channel') ? (
+          <div className="space-y-3">
+            <div className="rounded-xl hl-pill-warning px-3.5 py-2.5 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">
+                  {liveStatus === 'ambiguous_channel'
+                    ? 'Multiple matching channels found — please select the exact channel'
+                    : 'Please confirm the matching YouTube channel'}
+                </p>
+                <p className="mt-0.5">
+                  {liveStatusMessage ||
+                    'To avoid searching the wrong channel, select a candidate below to search strictly within its verified channel ID.'}
+                </p>
+              </div>
+            </div>
+
+            {liveChannelOptions.length === 0 ? (
+              <EmptyState
+                title="No selectable channels returned"
+                description="Try entering the exact @handle or 24-character UC... channel ID."
+              />
+            ) : (
+              <div className="divide-y divide-[var(--hl-border)] rounded-xl border border-[var(--hl-border)]">
+                {liveChannelOptions.map((ch) => (
+                  <div
+                    key={ch.channelId}
+                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      {ch.thumbnailUrl ? (
+                        <img
+                          src={ch.thumbnailUrl}
+                          alt={ch.title}
+                          className="w-12 h-12 rounded-full object-cover shrink-0 border border-[var(--hl-border)]"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-[var(--hl-surface-muted)] border border-[var(--hl-border)] flex items-center justify-center shrink-0">
+                          <Tv className="w-5 h-5 text-[var(--hl-text-muted)]" />
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-bold text-[var(--hl-text)]">
+                          {ch.title || ch.channelId}
+                        </div>
+                        <div className="text-[11px] text-[var(--hl-text-secondary)] flex flex-wrap items-center gap-2">
+                          <span className="font-mono-code">{ch.channelId}</span>
+                          {ch.handle && <span>{ch.handle}</span>}
+                          <a
+                            href={ch.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
+                          >
+                            View Channel
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                        {ch.description && (
+                          <p className="text-xs text-[var(--hl-text-muted)] line-clamp-2">
+                            {ch.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void executeLiveSearch(ch.channelId)}
+                      className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Use This Channel &amp; Search
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : isLive && liveStatus === 'channel_not_found' ? (
+          <EmptyState
+            title="YouTube Channel Not Found"
+            description={
+              liveStatusMessage ||
+              'No accessible YouTube channel matched your input. HarmLock will not substitute unrelated channels.'
+            }
+            action={
+              <button
+                type="button"
+                onClick={handleReset}
+                className="rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-1.5 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+              >
+                Reset Search Filters
+              </button>
+            }
+          />
+        ) : isLive ? (
+          liveResults.length === 0 ? (
+            <EmptyState
+              title="No matching relevant YouTube videos found"
+              description={
+                liveStatusMessage ||
+                'No videos matched your query and date/channel criteria. Try broadening your query or adjusting the monitoring start date.'
+              }
+              action={
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-1.5 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                >
+                  Reset Search Filters
+                </button>
+              }
+            />
+          ) : (
+            <div className="divide-y divide-[var(--hl-border)]">
+              {liveResults.map((vid) => {
+                const counts = vid.severitySummary?.counts;
+                const isCollecting = collectingVideoId === vid.videoId;
+                const relevanceBadge = getRelevanceBadge(vid.metadataMatch);
+                return (
+                  <div
+                    key={vid.videoId}
+                    className="py-4 first:pt-1 last:pb-1 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                      {vid.thumbnailUrl ? (
+                        <img
+                          src={vid.thumbnailUrl}
+                          alt={vid.title}
+                          className="w-32 h-20 rounded-lg object-cover shrink-0 border border-[var(--hl-border)]"
+                        />
+                      ) : (
+                        <VideoThumbnail
+                          title={vid.title}
+                          channelName={vid.channelName}
+                          duration=""
+                          theme="cobalt"
+                          size="sm"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-sm font-bold text-[var(--hl-text)] leading-snug">
+                          {vid.title}
+                        </h3>
+                        <div className="text-xs text-[var(--hl-text-secondary)]">
+                          Channel:{' '}
+                          <span className="text-[var(--hl-text)] font-medium">
+                            {vid.channelName}
+                          </span>
+                          {' • '}
+                          <span className="font-mono-code text-[11px]">{vid.videoId}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
+                          <a
+                            href={vid.youtubeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[var(--hl-danger-fg)] hover:underline font-medium"
+                          >
+                            Original YouTube Link
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <span>•</span>
+                          <span>Published: {vid.publishedAt}</span>
+                          {relevanceBadge && (
+                            <span
+                              title={relevanceBadge.title}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${relevanceBadge.className}`}
+                            >
+                              {relevanceBadge.label}
+                            </span>
+                          )}
+                          {vid.partial && (
+                            <span className="rounded-full hl-pill-warning px-2 py-0.5 text-[10px] font-semibold">
+                              Partial comments
+                            </span>
+                          )}
+                        </div>
+                        {counts && (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--hl-text-muted)] tabular-nums">
+                            <span>Severe: {counts.Severe}</span>
+                            <span>Moderate: {counts.Moderate}</span>
+                            <span>Low: {counts.Low}</span>
+                            <span>Neither: {counts.Neither}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-4 shrink-0">
+                      <div className="text-xs space-y-0.5 tabular-nums min-w-[140px] border-l border-[var(--hl-border)] pl-3">
+                        <div className="text-[var(--hl-text-secondary)]">
+                          Fetched:{' '}
+                          <strong className="text-[var(--hl-text)]">
+                            {vid.fetchedCommentCount.toLocaleString()}
+                            {typeof vid.totalVideoComments === 'number'
+                              ? ` / ${vid.totalVideoComments.toLocaleString()}`
+                              : ''}
+                          </strong>
+                        </div>
+                        <div className="text-[var(--hl-text-secondary)]">
+                          Harmful:{' '}
+                          <strong className="text-[var(--hl-severe-fg)]">
+                            {vid.harmfulCommentCount.toLocaleString()}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {vid.highestSeverity ? (
+                        <SeverityBadge severity={vid.highestSeverity} />
+                      ) : (
+                        <span className="rounded-full border border-[var(--hl-border-strong)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--hl-text-muted)]">
+                          Unclassified
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isCollecting}
+                        onClick={() => void handleCollectLiveEvidence(vid)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] hover:bg-[var(--hl-surface-hover)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors disabled:opacity-65 disabled:cursor-not-allowed"
+                      >
+                        {isCollecting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--hl-accent-fg)]" />
+                        ) : (
+                          <FileText className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
+                        )}
+                        {isCollecting ? 'Collecting…' : 'Collect Evidence'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
         ) : filteredResults.length === 0 ? (
           <EmptyState
             title="No matching YouTube videos found"

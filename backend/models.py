@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -47,6 +48,9 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan"
     )
     reports: Mapped[list["Report"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    alerts: Mapped[list["MonitoringAlert"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -97,6 +101,14 @@ class Incident(Base):
 
 class Evidence(Base):
     __tablename__ = "evidence"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "incident_id",
+            "comment_id",
+            name="uq_evidence_user_incident_comment",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     incident_id: Mapped[int] = mapped_column(
@@ -106,10 +118,25 @@ class Evidence(Base):
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
+    # Video metadata (captured verbatim from YouTube pipeline when available)
+    video_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    video_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    channel_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    channel_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     comment_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     comment_text: Mapped[str] = mapped_column(Text, nullable=False)
+    author_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     author_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
     video_url: Mapped[str] = mapped_column(Text, nullable=False)
+    comment_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    comment_published_at: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    # ML screening metadata (nullable; never fabricated when unavailable)
+    ml_severity: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    ml_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    classification: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -171,3 +198,27 @@ class ReportEvidence(Base):
 
     report: Mapped[Report] = relationship(back_populates="evidence_links")
     evidence: Mapped[Evidence] = relationship(back_populates="report_links")
+
+
+class MonitoringAlert(Base):
+    __tablename__ = "monitoring_alerts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    incident_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    video_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, default="monitoring-update")
+    severity: Mapped[str] = mapped_column(String(32), nullable=False, default="Low")
+    target_route: Mapped[str] = mapped_column(String(50), nullable=False, default="dashboard")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+
+    user: Mapped[User] = relationship(back_populates="alerts")

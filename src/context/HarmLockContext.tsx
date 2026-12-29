@@ -19,10 +19,23 @@ import {
   type BackendUser,
 } from '../services/authService';
 import {
+  clearAlertsApi,
+  collectVideoEvidence,
   deleteReportApi,
+  listAlerts,
+  listIncidents,
   listReports,
+  mapBackendAlertToUi,
   mapBackendReportToUi,
+  markAllAlertsReadApi,
+  updateAlertReadApi,
+  type BackendIncident,
 } from '../services/evidenceReportService';
+import {
+  sortVideosBySeverity,
+  type DetectedYouTubeVideo,
+  type YouTubeDetectRequest,
+} from '../services/youtubeDetectionService';
 import { evaluateCommentPolicy } from '../services/moderationEngine';
 import {
   executeCommentModerationAction,
@@ -54,6 +67,10 @@ interface EvidenceModalState {
   open: boolean;
   video?: DetectedVideo;
   draftReport?: CybercrimeReport;
+  liveIncidentId?: number;
+  liveInitialTitle?: string;
+  liveInitialSummary?: string;
+  livePreselectedEvidenceIds?: number[];
 }
 
 interface AuthActionResult {
@@ -98,6 +115,19 @@ interface HarmLockContextValue {
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
 
   monitoredIncidents: MonitoredIncident[];
+  backendIncidents: BackendIncident[];
+  liveDetectedVideos: DetectedYouTubeVideo[];
+  activeLiveQuery: YouTubeDetectRequest | null;
+  lastLiveCheckAt: string | null;
+  dashboardLoading: boolean;
+  dashboardError: string | null;
+  refreshDashboardData: () => Promise<void>;
+  recordLiveDetectionResults: (
+    videos: DetectedYouTubeVideo[],
+    query?: YouTubeDetectRequest | null
+  ) => void;
+  clearLiveDetectionResults: () => void;
+  collectEvidenceForYouTubeVideo: (video: DetectedYouTubeVideo) => Promise<boolean>;
   activeIncidentId: string;
   setActiveIncidentId: (id: string) => void;
   addMonitoredIncident: (input: {
@@ -124,6 +154,12 @@ interface HarmLockContextValue {
 
   evidenceModal: EvidenceModalState;
   openEvidenceModalForVideo: (video?: DetectedVideo) => void;
+  openEvidenceModalForIncident: (opts: {
+    incidentId: number;
+    title: string;
+    summary?: string;
+    preselectedEvidenceIds?: number[];
+  }) => void;
   openEvidenceModalForDraft: (draft: CybercrimeReport) => void;
   closeEvidenceModal: () => void;
 
@@ -237,20 +273,36 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  const liveMode = isLiveBackendConfigured();
+
   const [monitoredIncidents, setMonitoredIncidents] = useState<MonitoredIncident[]>(() =>
-    loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)
+    liveMode ? [] : loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)
   );
-  const [activeIncidentId, setActiveIncidentId] = useState<string>(
-    () => loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)[0]?.id || 'inc-early-money'
+  const [activeIncidentId, setActiveIncidentId] = useState<string>(() =>
+    liveMode
+      ? ''
+      : loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)[0]?.id ||
+        'inc-early-money'
   );
 
-  const [videos, setVideos] = useState<DetectedVideo[]>(SAMPLE_DETECTED_VIDEOS);
-  const [comments, setComments] = useState<VideoCommentItem[]>(INITIAL_COMMENTS);
-  const [moderationHistory, setModerationHistory] = useState<ModerationHistoryEntry[]>(
-    INITIAL_MODERATION_HISTORY
+  const [backendIncidents, setBackendIncidents] = useState<BackendIncident[]>([]);
+  const [liveDetectedVideos, setLiveDetectedVideos] = useState<DetectedYouTubeVideo[]>([]);
+  const [activeLiveQuery, setActiveLiveQuery] = useState<YouTubeDetectRequest | null>(null);
+  const [lastLiveCheckAt, setLastLiveCheckAt] = useState<string | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const [videos, setVideos] = useState<DetectedVideo[]>(() =>
+    liveMode ? [] : SAMPLE_DETECTED_VIDEOS
+  );
+  const [comments, setComments] = useState<VideoCommentItem[]>(() =>
+    liveMode ? [] : INITIAL_COMMENTS
+  );
+  const [moderationHistory, setModerationHistory] = useState<ModerationHistoryEntry[]>(() =>
+    liveMode ? [] : INITIAL_MODERATION_HISTORY
   );
   const [reports, setReports] = useState<CybercrimeReport[]>(() =>
-    isLiveBackendConfigured() ? [] : loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
+    liveMode ? [] : loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
   );
   const [reportsLoading, setReportsLoading] = useState(false);
   const [reportsError, setReportsError] = useState<string | null>(null);
@@ -260,7 +312,9 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [youtubeChannel, setYoutubeChannel] = useState<ConnectedYouTubeChannel>(() =>
     loadStoredJson(STORAGE_KEYS.youtubeDemoChannel, INITIAL_CONNECTED_CHANNEL)
   );
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() =>
+    liveMode ? [] : INITIAL_NOTIFICATIONS
+  );
   const [profile, setProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
   const [settings, setSettings] = useState<AppSettings>(() => {
     let savedTheme: ThemePreference = 'light';
@@ -275,7 +329,9 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
-    saveStoredJson(STORAGE_KEYS.incidents, monitoredIncidents);
+    if (!isLiveBackendConfigured()) {
+      saveStoredJson(STORAGE_KEYS.incidents, monitoredIncidents);
+    }
   }, [monitoredIncidents]);
 
   useEffect(() => {
@@ -300,14 +356,117 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [isAuthenticated]);
 
+  const refreshDashboardData = useCallback(async () => {
+    if (!isLiveBackendConfigured() || !isAuthenticated) return;
+    setDashboardLoading(true);
+    setDashboardError(null);
+    try {
+      const [incRes, repRes, alertRes] = await Promise.all([
+        listIncidents(),
+        listReports(),
+        listAlerts(),
+      ]);
+
+      const gotUnauthorized =
+        incRes.status === 401 || repRes.status === 401 || alertRes.status === 401;
+      if (gotUnauthorized) {
+        setIsAuthenticated(false);
+        setProfile(INITIAL_USER_PROFILE);
+        setBackendIncidents([]);
+        setReports([]);
+        setNotifications([]);
+        setLiveDetectedVideos([]);
+        setDashboardError(null);
+        setAuthScreen('login');
+        return;
+      }
+
+      const errors: string[] = [];
+      if (incRes.ok && incRes.data) {
+        setBackendIncidents(incRes.data);
+      } else {
+        errors.push(incRes.error || 'Failed to load incidents.');
+      }
+
+      if (repRes.ok && repRes.data) {
+        setReports(repRes.data.map(mapBackendReportToUi));
+      } else {
+        setReportsError(repRes.error || 'Failed to load reports from the backend.');
+        errors.push(repRes.error || 'Failed to load reports.');
+      }
+
+      if (alertRes.ok && alertRes.data) {
+        const mappedPersisted = alertRes.data.map(mapBackendAlertToUi);
+        setNotifications((prev) => {
+          // Keep live detection-session alerts alongside persisted backend alerts without duplicating
+          const sessionAlerts = prev.filter((item) => item.id.startsWith('live-det-'));
+          return [...sessionAlerts, ...mappedPersisted];
+        });
+      }
+
+      if (errors.length > 0) {
+        setDashboardError([...new Set(errors)].join(' '));
+      }
+    } finally {
+      setDashboardLoading(false);
+    }
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (isLiveBackendConfigured() && isAuthenticated) {
-      void refreshReports();
+      void refreshDashboardData();
     } else if (isLiveBackendConfigured() && !isAuthenticated) {
+      setBackendIncidents([]);
+      setLiveDetectedVideos([]);
+      setActiveLiveQuery(null);
+      setLastLiveCheckAt(null);
       setReports([]);
       setReportsError(null);
+      setNotifications([]);
+      setDashboardError(null);
     }
-  }, [isAuthenticated, refreshReports]);
+  }, [isAuthenticated, refreshDashboardData]);
+
+  const clearLiveDetectionResults = useCallback(() => {
+    setLiveDetectedVideos([]);
+    setActiveLiveQuery(null);
+    setLastLiveCheckAt(null);
+  }, []);
+
+  const recordLiveDetectionResults = useCallback(
+    (incomingVideos: DetectedYouTubeVideo[], query?: YouTubeDetectRequest | null) => {
+      const sorted = sortVideosBySeverity(incomingVideos);
+      setLiveDetectedVideos(sorted);
+      if (query) setActiveLiveQuery(query);
+      const checkedAt = formatNowShort();
+      setLastLiveCheckAt(checkedAt);
+
+      const harmfulVideos = sorted.filter((v) => v.harmfulCommentCount > 0 && v.highestSeverity);
+      if (harmfulVideos.length > 0) {
+        setNotifications((prev) => {
+          const existingIds = new Set(prev.map((n) => n.id));
+          const created: NotificationItem[] = [];
+          for (const vid of harmfulVideos.slice(0, 5)) {
+            const alertId = `live-det-${vid.videoId}-${vid.highestSeverity}-${vid.harmfulCommentCount}`;
+            if (existingIds.has(alertId)) continue;
+            created.push({
+              id: alertId,
+              title: `${vid.highestSeverity} detected: ${vid.title}`,
+              description: `${vid.harmfulCommentCount} harmful comment(s) detected on ${vid.channelName}.`,
+              category: vid.highestSeverity === 'Severe' ? 'severe-detection' : 'new-video',
+              severity: vid.highestSeverity!,
+              timestamp: checkedAt,
+              read: false,
+              roleScope: 'normal',
+              targetRoute: 'latest-detected',
+            });
+          }
+          return created.length > 0 ? [...created, ...prev] : prev;
+        });
+      }
+    },
+    []
+  );
 
   const upsertLocalReport = useCallback((report: CybercrimeReport) => {
     setReports((prev) => {
@@ -505,6 +664,15 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setCurrentRoute('dashboard');
     setAuthScreen('login');
     setMobileNavOpen(false);
+    if (isLiveBackendConfigured()) {
+      setBackendIncidents([]);
+      setLiveDetectedVideos([]);
+      setActiveLiveQuery(null);
+      setLastLiveCheckAt(null);
+      setReports([]);
+      setNotifications([]);
+      setDashboardError(null);
+    }
     if (revokeError) {
       pushToast({
         variant: 'warning',
@@ -652,6 +820,113 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const openEvidenceModalForVideo = useCallback((video?: DetectedVideo) => {
     setEvidenceModal({ open: true, video });
   }, []);
+
+  const openEvidenceModalForIncident = useCallback(
+    (opts: {
+      incidentId: number;
+      title: string;
+      summary?: string;
+      preselectedEvidenceIds?: number[];
+    }) => {
+      setEvidenceModal({
+        open: true,
+        liveIncidentId: opts.incidentId,
+        liveInitialTitle: opts.title,
+        liveInitialSummary: opts.summary,
+        livePreselectedEvidenceIds: opts.preselectedEvidenceIds,
+      });
+    },
+    []
+  );
+
+  const collectEvidenceForYouTubeVideo = useCallback(
+    async (video: DetectedYouTubeVideo): Promise<boolean> => {
+      const allRecords = [...(video.comments || []), ...(video.replies || [])];
+      if (allRecords.length === 0) {
+        pushToast({
+          variant: 'warning',
+          title: 'No comments available to collect',
+          description: 'This video did not return any retrieved comments for evidence preservation.',
+        });
+        return false;
+      }
+
+      const res = await collectVideoEvidence({
+        video_id: video.videoId,
+        video_title: video.title,
+        channel_id: video.channelId || null,
+        channel_name: video.channelName || null,
+        video_url: video.youtubeUrl,
+        comments: allRecords.map((item) => ({
+          comment_id: item.commentId,
+          comment_text: item.commentText,
+          author_name: item.authorName || null,
+          author_handle: item.authorName || null,
+          comment_url: item.youtubeCommentUrl || null,
+          published_at: item.publishedAt || null,
+          ml_severity:
+            item.mlClassificationStatus === 'classified' && item.predictedSeverity
+              ? item.predictedSeverity
+              : null,
+          ml_confidence:
+            item.mlClassificationStatus === 'classified' && typeof item.confidence === 'number'
+              ? item.confidence
+              : null,
+          classification:
+            item.mlClassificationStatus === 'classified' && item.predictedSeverity
+              ? `ML Severity: ${item.predictedSeverity}`
+              : null,
+          explanation: null,
+          is_demo: false,
+        })),
+        include_benign: false,
+      });
+
+      if (!res.ok || !res.data) {
+        pushToast({
+          variant: 'error',
+          title: 'Evidence collection failed',
+          description: res.error || 'Could not preserve detected evidence for this video.',
+        });
+        return false;
+      }
+
+      const data = res.data;
+      if (data.saved_count === 0 && data.all_incident_evidence.length === 0) {
+        pushToast({
+          variant: 'info',
+          title: 'No harmful comments detected to collect',
+          description: `Skipped ${data.skipped_benign} benign and ${data.skipped_unclassified} unclassified comment(s).`,
+        });
+        return false;
+      }
+
+      pushToast({
+        variant: 'success',
+        title: `Collected ${data.saved_count} new evidence item${data.saved_count === 1 ? '' : 's'}`,
+        description:
+          [
+            data.skipped_duplicates > 0 ? `${data.skipped_duplicates} duplicate(s) skipped` : '',
+            data.skipped_benign > 0 ? `${data.skipped_benign} benign skipped` : '',
+            data.skipped_unclassified > 0
+              ? `${data.skipped_unclassified} unclassified skipped`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' • ') || 'Preserved with exact UTF-8 SHA-256 hashes.',
+      });
+
+      await refreshDashboardData();
+      openEvidenceModalForIncident({
+        incidentId: data.incident.id,
+        title: video.title,
+        summary: `Automatically collected evidence from "${video.title}" (${video.channelName}). ${data.all_incident_evidence.length} harmful comment record(s) preserved with SHA-256 hashes.`,
+        preselectedEvidenceIds: data.all_incident_evidence.map((e) => e.id),
+      });
+      return true;
+    },
+    [openEvidenceModalForIncident, pushToast, refreshDashboardData]
+  );
 
   const openEvidenceModalForDraft = useCallback((draft: CybercrimeReport) => {
     setEvidenceModal({ open: true, draftReport: draft });
@@ -1122,15 +1397,27 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const markNotificationRead = useCallback((id: string, read = true) => {
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read } : n)));
+    if (isLiveBackendConfigured() && id.startsWith('api-alert-')) {
+      const numericId = Number(id.replace('api-alert-', ''));
+      if (Number.isFinite(numericId) && numericId > 0) {
+        void updateAlertReadApi(numericId, read);
+      }
+    }
   }, []);
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    if (isLiveBackendConfigured()) {
+      void markAllAlertsReadApi();
+    }
     pushToast({ variant: 'info', title: 'All notifications marked as read' });
   }, [pushToast]);
 
   const clearNotifications = useCallback(() => {
     setNotifications([]);
+    if (isLiveBackendConfigured()) {
+      void clearAlertsApi();
+    }
     pushToast({ variant: 'info', title: 'Notification center cleared' });
   }, [pushToast]);
 
@@ -1179,6 +1466,16 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         mobileNavOpen,
         setMobileNavOpen,
         monitoredIncidents,
+        backendIncidents,
+        liveDetectedVideos,
+        activeLiveQuery,
+        lastLiveCheckAt,
+        dashboardLoading,
+        dashboardError,
+        refreshDashboardData,
+        recordLiveDetectionResults,
+        clearLiveDetectionResults,
+        collectEvidenceForYouTubeVideo,
         activeIncidentId,
         setActiveIncidentId,
         addMonitoredIncident,
@@ -1198,6 +1495,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteBackendReport,
         evidenceModal,
         openEvidenceModalForVideo,
+        openEvidenceModalForIncident,
         openEvidenceModalForDraft,
         closeEvidenceModal,
         youtubeChannel,

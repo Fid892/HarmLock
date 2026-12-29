@@ -85,6 +85,38 @@ class AuthAndMLIntegrationTests(unittest.TestCase):
         self.assertEqual(db_res.status_code, 200)
         self.assertEqual(db_res.json()["database"], "connected")
 
+    def test_cors_preflight_allows_local_dev_origins(self) -> None:
+        allowed_origins = (
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5174",
+        )
+        for origin in allowed_origins:
+            with self.subTest(origin=origin):
+                res = self.client.options(
+                    "/api/auth/register",
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": "POST",
+                        "Access-Control-Request-Headers": "content-type",
+                    },
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(res.headers.get("access-control-allow-origin"), origin)
+                self.assertEqual(res.headers.get("access-control-allow-credentials"), "true")
+
+        blocked = self.client.options(
+            "/api/auth/register",
+            headers={
+                "Origin": "http://untrusted.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(blocked.status_code, 400)
+        self.assertIsNone(blocked.headers.get("access-control-allow-origin"))
+
     def test_auth_me_requires_session(self) -> None:
         res = self.client.get("/api/auth/me")
         self.assertEqual(res.status_code, 401)

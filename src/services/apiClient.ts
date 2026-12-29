@@ -14,6 +14,36 @@ export const API_CONFIG = {
 export const isLiveBackendConfigured = (): boolean =>
   Boolean(API_CONFIG.enableLiveBackend && API_CONFIG.baseUrl);
 
+/**
+ * Resolves the API base URL for browser requests.
+ *
+ * In Vite dev mode, if the page is served from `localhost` while the backend
+ * URL uses `127.0.0.1` (or vice versa), browsers treat those as cross-site for
+ * `SameSite=Lax` HTTP-only cookies. Routing through the Vite dev proxy keeps
+ * cookie auth same-origin while leaving VITE_API_BASE_URL intact.
+ */
+export function getEffectiveApiBaseUrl(): string {
+  const configured = API_CONFIG.baseUrl.replace(/\/+$/, '');
+  if (!configured) return '';
+
+  if (import.meta.env.DEV && typeof window !== 'undefined') {
+    try {
+      const apiUrl = new URL(configured);
+      const pageHost = window.location.hostname;
+      const isLoopbackPair =
+        (pageHost === 'localhost' && apiUrl.hostname === '127.0.0.1') ||
+        (pageHost === '127.0.0.1' && apiUrl.hostname === 'localhost');
+      if (isLoopbackPair) {
+        return '';
+      }
+    } catch {
+      // Keep configured baseUrl if it is not a full URL.
+    }
+  }
+
+  return configured;
+}
+
 export interface ApiResult<T> {
   ok: boolean;
   mode: 'live' | 'demo';
@@ -63,7 +93,7 @@ export async function apiRequest<T>(
   }
 
   try {
-    const response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
+    const response = await fetch(`${getEffectiveApiBaseUrl()}${path}`, {
       ...options,
       credentials: 'include',
       headers: {

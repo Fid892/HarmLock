@@ -374,6 +374,210 @@ class EvidenceReportsIntegrationTests(unittest.TestCase):
         ).json()
         self.assertEqual(user.put(f"/api/reports/{draft['report_id']}", json={}).status_code, 400)
 
+    def test_collect_video_evidence_auto_timeline_dedup_and_metadata(self) -> None:
+        anon = TestClient(backend_main.app)
+        payload = {
+            "video_id": "abcDEF12345",
+            "video_title": "Monitored Discussion Video",
+            "channel_id": "UC1234567890123456789012",
+            "channel_name": "Public Watch",
+            "video_url": "https://www.youtube.com/watch?v=abcDEF12345",
+            "comments": [
+                {
+                    "comment_id": "c-later",
+                    "comment_text": "നീ മോശം മനുഷ്യനാണ്",
+                    "author_name": "Author Two",
+                    "author_handle": "@authortwo",
+                    "comment_url": "https://www.youtube.com/watch?v=abcDEF12345&lc=c-later",
+                    "published_at": "2026-12-10T12:00:00Z",
+                    "ml_severity": "Severe",
+                    "ml_confidence": 0.93,
+                    "classification": "ML Severity: Severe",
+                    "is_demo": False,
+                },
+                {
+                    "comment_id": "c-earlier",
+                    "comment_text": "Stupid take, get lost",
+                    "author_name": "Author One",
+                    "author_handle": "@authorone",
+                    "comment_url": "https://www.youtube.com/watch?v=abcDEF12345&lc=c-earlier",
+                    "published_at": "2026-12-09T09:00:00Z",
+                    "ml_severity": "Moderate",
+                    "ml_confidence": 0.81,
+                    "classification": "ML Severity: Moderate",
+                    "is_demo": False,
+                },
+                {
+                    "comment_id": "c-benign",
+                    "comment_text": "Thanks for sharing this update!",
+                    "author_name": "Nice Viewer",
+                    "published_at": "2026-12-09T10:00:00Z",
+                    "ml_severity": "Neither",
+                    "ml_confidence": 0.96,
+                    "is_demo": False,
+                },
+                {
+                    "comment_id": "c-unclassified",
+                    "comment_text": "Some unclassified text",
+                    "author_name": "Viewer",
+                    "published_at": "2026-12-09T11:00:00Z",
+                    "ml_severity": None,
+                    "ml_confidence": None,
+                    "is_demo": False,
+                },
+                # Duplicate of c-earlier in same payload
+                {
+                    "comment_id": "c-earlier",
+                    "comment_text": "Stupid take, get lost",
+                    "author_name": "Author One",
+                    "published_at": "2026-12-09T09:00:00Z",
+                    "ml_severity": "Moderate",
+                    "ml_confidence": 0.81,
+                    "is_demo": False,
+                },
+            ],
+        }
+        # Requires auth
+        self.assertEqual(anon.post("/api/evidence/collect-video", json=payload).status_code, 401)
+
+        user = _register_client("autocollect@example.com", "Auto Collect")
+        res = user.post("/api/evidence/collect-video", json=payload)
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+
+        self.assertEqual(body["saved_count"], 2)
+        self.assertEqual(body["skipped_duplicates"], 1)
+        self.assertEqual(body["skipped_benign"], 1)
+        self.assertEqual(body["skipped_unclassified"], 1)
+
+        timeline = body["all_incident_evidence"]
+        self.assertEqual([item["comment_id"] for item in timeline], ["c-earlier", "c-later"])
+        self.assertEqual(timeline[0]["video_id"], "abcDEF12345")
+        self.assertEqual(timeline[0]["channel_name"], "Public Watch")
+        self.assertEqual(timeline[0]["ml_severity"], "Moderate")
+        self.assertAlmostEqual(timeline[0]["ml_confidence"], 0.81)
+        self.assertEqual(
+            timeline[1]["sha256_hash"],
+            hashlib.sha256("നീ മോശം മനുഷ്യനാണ്".encode("utf-8")).hexdigest(),
+        )
+
+        # Re-collecting same video reuses incident and skips already-saved duplicates
+        res_again = user.post("/api/evidence/collect-video", json=payload)
+        self.assertEqual(res_again.status_code, 200)
+        body_again = res_again.json()
+        self.assertEqual(body_again["incident"]["id"], body["incident"]["id"])
+        self.assertEqual(body_again["saved_count"], 0)
+        self.assertEqual(body_again["skipped_duplicates"], 3)
+
+        # Demo comments are rejected cleanly
+        demo_payload = {
+            **payload,
+            "comments": [{**payload["comments"][0], "is_demo": True}],
+        }
+        self.assertEqual(user.post("/api/evidence/collect-video", json=demo_payload).status_code, 400)
+
+        # Report generated from collected evidence exposes severity summary + video info + PDF
+        rep_res = user.post(
+            "/api/reports",
+            json={
+                "incident_id": body["incident"]["id"],
+                "title": "Auto-Collected Report",
+                "summary": "Timeline report",
+                "status": "Generated",
+                "evidence_ids": [item["id"] for item in timeline],
+            },
+        )
+        self.assertEqual(rep_res.status_code, 201, rep_res.text)
+        rep = rep_res.json()
+        self.assertEqual(rep["highest_severity"], "Severe")
+        self.assertEqual(rep["severity_counts"], {"Moderate": 1, "Severe": 1})
+        self.assertEqual(rep["video_id"], "abcDEF12345")
+        self.assertEqual(rep["channel_name"], "Public Watch")
+
+        pdf_res = user.get(f"/api/reports/{rep['report_id']}/pdf")
+        self.assertEqual(pdf_res.status_code, 200)
+        self.assertTrue(pdf_res.content.startswith(b"%PDF-"))
+
+        # Cross-user isolation on collect-video against another user's incident_id
+        bob = _register_client("bob_auto@example.com", "Bob")
+        cross_res = bob.post(
+            "/api/evidence/collect-video",
+            json={**payload, "incident_id": body["incident"]["id"]},
+        )
+        self.assertEqual(cross_res.status_code, 404)
+
+    def test_genuine_alerts_lifecycle_and_user_isolation(self) -> None:
+        anon = TestClient(backend_main.app)
+        self.assertEqual(anon.get("/api/alerts").status_code, 401)
+        self.assertEqual(anon.patch("/api/alerts/1", json={"is_read": True}).status_code, 401)
+        self.assertEqual(anon.post("/api/alerts/mark-all-read").status_code, 401)
+        self.assertEqual(anon.delete("/api/alerts").status_code, 401)
+
+        # New user starts with zero alerts (no fabricated sample alerts)
+        alice = _register_client("alice_alerts@example.com", "Alice Alerts")
+        self.assertEqual(alice.get("/api/alerts").json(), [])
+
+        # Collecting genuine harmful evidence creates a real alert
+        collect_res = alice.post(
+            "/api/evidence/collect-video",
+            json={
+                "video_id": "vidALERT001",
+                "video_title": "Alert Test Video",
+                "channel_name": "Alert Channel",
+                "video_url": "https://www.youtube.com/watch?v=vidALERT001",
+                "comments": [
+                    {
+                        "comment_id": "ac-1",
+                        "comment_text": "Threatening abusive comment",
+                        "author_name": "User",
+                        "published_at": "2026-12-10T10:00:00Z",
+                        "ml_severity": "Severe",
+                        "ml_confidence": 0.92,
+                        "is_demo": False,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(collect_res.status_code, 200, collect_res.text)
+        inc_id = collect_res.json()["incident"]["id"]
+        ev_id = collect_res.json()["saved_evidence"][0]["id"]
+
+        alerts = alice.get("/api/alerts").json()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["severity"], "Severe")
+        self.assertFalse(alerts[0]["is_read"])
+        alert_id = alerts[0]["id"]
+
+        # Generating a report adds a genuine report-status alert
+        rep_res = alice.post(
+            "/api/reports",
+            json={
+                "incident_id": inc_id,
+                "title": "Alerted Report",
+                "status": "Generated",
+                "evidence_ids": [ev_id],
+            },
+        )
+        self.assertEqual(rep_res.status_code, 201)
+        alerts_after_rep = alice.get("/api/alerts").json()
+        self.assertEqual(len(alerts_after_rep), 2)
+
+        # Bob cannot see or modify Alice's alerts
+        bob = _register_client("bob_alerts@example.com", "Bob Alerts")
+        self.assertEqual(bob.get("/api/alerts").json(), [])
+        self.assertEqual(bob.patch(f"/api/alerts/{alert_id}", json={"is_read": True}).status_code, 404)
+
+        # Alice marks single read, marks all read, then clears alerts
+        upd = alice.patch(f"/api/alerts/{alert_id}", json={"is_read": True})
+        self.assertEqual(upd.status_code, 200)
+        self.assertTrue(upd.json()["is_read"])
+
+        self.assertEqual(alice.post("/api/alerts/mark-all-read").status_code, 200)
+        self.assertTrue(all(a["is_read"] for a in alice.get("/api/alerts").json()))
+
+        self.assertEqual(alice.delete("/api/alerts").status_code, 200)
+        self.assertEqual(alice.get("/api/alerts").json(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

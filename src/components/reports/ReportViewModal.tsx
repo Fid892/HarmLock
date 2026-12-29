@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Download, ExternalLink, Loader2, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  Clock,
+  Download,
+  ExternalLink,
+  Loader2,
+  ShieldCheck,
+} from 'lucide-react';
 import { downloadBackendReportPdf } from '../../services/evidenceReportService';
 import type { CybercrimeReport } from '../../types/harmlock';
 import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
@@ -124,29 +131,48 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={report.status} />
-            {!report.isLive && <SeverityBadge severity={report.highestSeverity} />}
+            {(!report.isLive || report.hasMlSeverity) && (
+              <SeverityBadge severity={report.highestSeverity} />
+            )}
             {report.isLive && (
               <span className="inline-flex items-center gap-1 rounded-full hl-pill-success px-2.5 py-0.5 text-[11px] font-semibold">
                 <ShieldCheck className="w-3 h-3" />
                 Live Backend Record
               </span>
             )}
+            {report.severityCounts && Object.keys(report.severityCounts).length > 0 && (
+              <span className="text-[11px] text-[var(--hl-text-secondary)] tabular-nums">
+                {(['Severe', 'Moderate', 'Low', 'Neither'] as const)
+                  .filter((lbl) => (report.severityCounts?.[lbl] || 0) > 0)
+                  .map((lbl) => `${lbl}: ${report.severityCounts?.[lbl]}`)
+                  .join(' • ')}
+              </span>
+            )}
           </div>
 
           <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-1.5">
             <div>
-              <span className="text-[var(--hl-text-secondary)]">
-                {report.isLive ? 'Incident:' : 'Related Video:'}
-              </span>{' '}
+              <span className="text-[var(--hl-text-secondary)]">Related Video:</span>{' '}
               <strong className="text-[var(--hl-text)]">{report.videoTitle}</strong>
             </div>
-            <div>
-              <span className="text-[var(--hl-text-secondary)]">
-                {report.isLive ? 'Evidence Count:' : 'Channel:'}
-              </span>{' '}
-              <span className="text-[var(--hl-text)]">{report.channelName}</span> •{' '}
-              {report.isLive ? 'Created:' : 'Published:'}{' '}
-              <span className="text-[var(--hl-text)]">{report.videoPublishedAt}</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {report.backendVideoId && (
+                <span>
+                  <span className="text-[var(--hl-text-secondary)]">Video ID:</span>{' '}
+                  <span className="font-mono-code text-[var(--hl-text)]">
+                    {report.backendVideoId}
+                  </span>
+                </span>
+              )}
+              <span>
+                <span className="text-[var(--hl-text-secondary)]">Channel:</span>{' '}
+                <span className="text-[var(--hl-text)]">{report.channelName}</span>
+              </span>
+              <span>•</span>
+              <span>
+                <span className="text-[var(--hl-text-secondary)]">Recorded:</span>{' '}
+                <span className="text-[var(--hl-text)]">{report.videoPublishedAt}</span>
+              </span>
             </div>
             {report.videoUrl && (
               <a
@@ -179,69 +205,103 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
             </div>
           )}
 
-          <div className="space-y-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)]">
-              Preserved Harmful Comments ({report.selectedComments.length})
+          <div className="space-y-2.5">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
+              Evidence Timeline — Chronological ({report.selectedComments.length})
             </h3>
             {report.selectedComments.length === 0 ? (
               <p className="text-xs text-[var(--hl-text-muted)]">
                 No evidence items attached to this report yet.
               </p>
             ) : (
-              report.selectedComments.map((item) => (
-                <div
-                  key={`${item.backendEvidenceId ?? item.commentId}`}
-                  className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3 space-y-1.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[var(--hl-text)]">
-                      <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)] mr-1.5">
-                        {item.commentId}
-                      </span>
-                      {item.authorName}
-                      {!report.isLive ? ` (${item.authorHandle})` : ''} • {item.publishedAt}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {item.confidenceScore !== undefined && (
-                        <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
-                          AI Confidence: {item.confidenceScore}% (Demo)
+              <div className="space-y-2.5 border-l-2 border-[var(--hl-border-strong)] pl-3.5 ml-1.5">
+                {report.selectedComments.map((item, idx) => (
+                  <div
+                    key={`${item.backendEvidenceId ?? item.commentId}`}
+                    className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3 space-y-1.5 relative"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--hl-text)]">
+                        <span className="text-[var(--hl-accent-fg)] mr-1.5">#{idx + 1}</span>
+                        <span className="font-mono-code text-[11px] text-[var(--hl-text-muted)] mr-1.5">
+                          {item.commentId}
                         </span>
-                      )}
-                      {!report.isLive && <SeverityBadge severity={item.severity} size="sm" />}
-                    </div>
-                  </div>
-                  <p className="text-[var(--hl-text)]">&ldquo;{item.commentText}&rdquo;</p>
-                  {item.sha256Hash ? (
-                    <p className="text-[11px] font-mono-code text-[var(--hl-text-secondary)] break-all">
-                      SHA-256: {item.sha256Hash}
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-[var(--hl-accent-fg)]">
-                      AI Prediction (not verified fact): {item.classification}
-                    </p>
-                  )}
-                  {item.explanation && (
-                    <p className="text-[11px] text-[var(--hl-text-muted)]">
-                      Detection Reason: {item.explanation}
-                    </p>
-                  )}
-                  {(item.moderationState ||
-                    (item.moderationHistoryNotes && item.moderationHistoryNotes.length > 0)) && (
-                    <div className="mt-1.5 pt-1.5 border-t border-[var(--hl-border)]/60 text-[11px] text-[var(--hl-text-secondary)] space-y-0.5">
-                      <div>
-                        <strong>Moderation Status (Demo):</strong>{' '}
-                        {item.moderationState || 'Recorded'}
-                        {item.actionTimestamp ? ` • ${item.actionTimestamp}` : ''}
+                        {item.authorName}
+                        {item.authorHandle && item.authorHandle !== item.authorName
+                          ? ` (${item.authorHandle})`
+                          : ''}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {item.confidenceScore !== undefined && (
+                          <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
+                            ML Confidence: {item.confidenceScore.toFixed(1)}%
+                            {!report.isLive ? ' (Demo)' : ''}
+                          </span>
+                        )}
+                        {(!report.isLive || item.mlSeverity) && (
+                          <SeverityBadge severity={item.mlSeverity || item.severity} size="sm" />
+                        )}
                       </div>
-                      {item.moderationHistoryNotes?.map((note, idx) => (
-                        <div key={idx} className="text-[var(--hl-text-muted)]">
-                          • {note}
-                        </div>
-                      ))}
                     </div>
-                  )}
-                </div>
-              ))
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--hl-text-secondary)]">
+                      {item.commentPublishedAt && <span>Published: {item.commentPublishedAt}</span>}
+                      {item.capturedAt && <span>Captured: {item.capturedAt}</span>}
+                      {!item.commentPublishedAt && !item.capturedAt && (
+                        <span>Date: {item.publishedAt}</span>
+                      )}
+                      {item.commentUrl && (
+                        <a
+                          href={item.commentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline"
+                        >
+                          Source
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      )}
+                    </div>
+
+                    <p className="text-[var(--hl-text)] leading-relaxed">
+                      &ldquo;{item.commentText}&rdquo;
+                    </p>
+
+                    {item.classification && (
+                      <p className="text-[11px] text-[var(--hl-accent-fg)]">
+                        {report.isLive ? 'Classification:' : 'AI Prediction (not verified fact):'}{' '}
+                        {item.classification}
+                      </p>
+                    )}
+                    {item.explanation && (
+                      <p className="text-[11px] text-[var(--hl-text-muted)]">
+                        Explanation: {item.explanation}
+                      </p>
+                    )}
+                    {item.sha256Hash && (
+                      <p className="text-[10px] font-mono-code text-[var(--hl-text-secondary)] break-all">
+                        SHA-256: {item.sha256Hash}
+                      </p>
+                    )}
+                    {(item.moderationState ||
+                      (item.moderationHistoryNotes && item.moderationHistoryNotes.length > 0)) && (
+                      <div className="mt-1.5 pt-1.5 border-t border-[var(--hl-border)]/60 text-[11px] text-[var(--hl-text-secondary)] space-y-0.5">
+                        <div>
+                          <strong>Moderation Status (Demo):</strong>{' '}
+                          {item.moderationState || 'Recorded'}
+                          {item.actionTimestamp ? ` • ${item.actionTimestamp}` : ''}
+                        </div>
+                        {item.moderationHistoryNotes?.map((note, nIdx) => (
+                          <div key={nIdx} className="text-[var(--hl-text-muted)]">
+                            • {note}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

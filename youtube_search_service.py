@@ -8,6 +8,7 @@ FastAPI backend without rewriting search, validation, or redaction logic.
 from datetime import datetime, timedelta, timezone
 import html
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -93,6 +94,46 @@ _MALAYALAM_SUFFIXES = frozenset(
     }
 )
 _MIN_MALAYALAM_STEM_LEN = 3
+
+# Conservative English stopwords ignored only when evaluating keyword-term
+# relevance (if a keyword has at least one non-stopword term). Prevents false
+# matches on words like "the", "on", "in", "for", or "and".
+_EN_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "were",
+        "with",
+    }
+)
+
+RELEVANCE_POLICY_SUMMARY = (
+    "When filtering is enabled, videos must satisfy all supplied constraints: "
+    "(1) exact verified channelId match when a channel is selected, "
+    "(2) publishedAt on or after the monitoring start timestamp when a date filter is active, "
+    "(3) person-name word/phrase or conservative Malayalam-suffix match when person_name is given, and "
+    "(4) keyword match (all significant terms for 1-2 term queries; >=60% and at least 2 terms for 3+ term queries) "
+    "when keyword is given. Clearly unrelated candidates are excluded before comment fetching and ML classification."
+)
 
 VALID_MONITORING_MODES = ("from-date", "daily")
 CHANNEL_ID_PATTERN = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
@@ -276,6 +317,12 @@ def validate_search_inputs(
             "not invisible characters, combining marks, or punctuation only."
         )
 
+    if clean_keyword and not _has_letter_or_number(clean_keyword):
+        raise ValueError(
+            "Invalid keyword: please include at least one letter or number, "
+            "not invisible characters, combining marks, or punctuation only."
+        )
+
     if clean_order not in VALID_SEARCH_ORDERS:
         raise ValueError(
             f"Invalid search_order '{clean_order}'. Use 'relevance' or 'date'."
@@ -454,6 +501,61 @@ def _term_matches_tokens(
     return False, False
 
 
+def _significant_terms(terms: list[str]) -> list[str]:
+    """Filter out common English stopwords only when meaningful terms remain."""
+    filtered = [t for t in terms if t not in _EN_STOPWORDS]
+    return filtered if filtered else terms
+
+
+def _evaluate_keyword_match(
+    clean_keyword: str,
+    title_tokens: list[str],
+    channel_tokens: list[str],
+    desc_tokens: list[str],
+) -> dict[str, Any]:
+    """Evaluate Unicode word-boundary keyword matching against snippet metadata."""
+    combined_tokens = title_tokens + desc_tokens + channel_tokens
+    keyword_phrase_tokens = _tokenize_words(clean_keyword)
+    keyword_terms = _extract_terms(clean_keyword)
+    sig_terms = _significant_terms(keyword_terms)
+
+    matched_keyword_terms = [
+        t for t in keyword_terms if _term_matches_tokens(t, combined_tokens)[0]
+    ]
+    missing_keyword_terms = [
+        t for t in keyword_terms if t not in matched_keyword_terms
+    ]
+    matched_sig_terms = [
+        t for t in sig_terms if _term_matches_tokens(t, combined_tokens)[0]
+    ]
+
+    keyword_in_fields: list[str] = []
+    if keyword_phrase_tokens:
+        if _contains_exact_phrase(keyword_phrase_tokens, title_tokens):
+            keyword_in_fields.append("title")
+        if _contains_exact_phrase(keyword_phrase_tokens, channel_tokens):
+            keyword_in_fields.append("channelName")
+        if _contains_exact_phrase(keyword_phrase_tokens, desc_tokens):
+            keyword_in_fields.append("description")
+
+    if not sig_terms:
+        keyword_satisfied = True
+    elif "title" in keyword_in_fields or "channelName" in keyword_in_fields or "description" in keyword_in_fields:
+        keyword_satisfied = True
+    elif len(sig_terms) <= 2:
+        keyword_satisfied = len(matched_sig_terms) == len(sig_terms)
+    else:
+        required = max(2, math.ceil(len(sig_terms) * 0.6))
+        keyword_satisfied = len(matched_sig_terms) >= required
+
+    return {
+        "matchedKeywordTerms": matched_keyword_terms,
+        "missingKeywordTerms": missing_keyword_terms,
+        "keywordMatchedIn": keyword_in_fields,
+        "keywordSatisfied": keyword_satisfied,
+    }
+
+
 def evaluate_video_relevance(
     video: dict[str, Any],
     person_name: str | None = "",
@@ -461,8 +563,8 @@ def evaluate_video_relevance(
 ) -> dict[str, Any]:
     """Evaluate transparent snippet-metadata match for a returned video.
 
-    Uses zero extra API calls, Unicode-aware word boundaries, and never discards
-    videos. For person-specific searches, distinguishes:
+    Uses zero extra API calls and Unicode-aware word boundaries.
+    For person-specific searches, distinguishes:
     - "strong": exact full person-name word sequence in title or channelName
     - "weak": exact phrase in description only, partial name word matches, or
               conservative Malayalam suffix variations (never treated as strong)
@@ -476,10 +578,13 @@ def evaluate_video_relevance(
     channel_tokens = _tokenize_words(video.get("channelName", ""))
     combined_tokens = title_tokens + desc_tokens + channel_tokens
 
-    keyword_terms = _extract_terms(clean_keyword)
-    matched_keyword_terms = [
-        t for t in keyword_terms if _term_matches_tokens(t, combined_tokens)[0]
-    ]
+    kw_info = _evaluate_keyword_match(
+        clean_keyword, title_tokens, channel_tokens, desc_tokens
+    )
+    matched_keyword_terms = kw_info["matchedKeywordTerms"]
+    missing_keyword_terms = kw_info["missingKeywordTerms"]
+    keyword_in_fields = kw_info["keywordMatchedIn"]
+    keyword_satisfied = kw_info["keywordSatisfied"]
 
     if not clean_person:
         return {
@@ -488,6 +593,9 @@ def evaluate_video_relevance(
             "matchedPersonTerms": [],
             "missingPersonTerms": [],
             "matchedKeywordTerms": matched_keyword_terms,
+            "missingKeywordTerms": missing_keyword_terms,
+            "keywordMatchedIn": keyword_in_fields,
+            "isRelevant": keyword_satisfied if clean_keyword else True,
             "disclaimer": METADATA_MATCH_DISCLAIMER,
         }
 
@@ -518,12 +626,18 @@ def evaluate_video_relevance(
     else:
         match_level = "uncertain"
 
+    person_satisfied = match_level in ("strong", "weak")
+    is_relevant = person_satisfied and (keyword_satisfied if clean_keyword else True)
+
     return {
         "matchLevel": match_level,
         "personMatchedIn": phrase_in_fields,
         "matchedPersonTerms": matched_person_terms,
         "missingPersonTerms": missing_person_terms,
         "matchedKeywordTerms": matched_keyword_terms,
+        "missingKeywordTerms": missing_keyword_terms,
+        "keywordMatchedIn": keyword_in_fields,
+        "isRelevant": is_relevant,
         "disclaimer": METADATA_MATCH_DISCLAIMER,
     }
 
@@ -588,16 +702,35 @@ def _rank_videos_by_metadata_match(
         return _sort_videos_by_date(annotated)
 
     if not _clean_text(person_name):
-        return annotated
+        if not _clean_text(keyword):
+            return annotated
 
-    def sort_key(video: dict[str, Any]) -> tuple[int, int, int, int]:
+        def kw_sort_key(video: dict[str, Any]) -> tuple[int, int, int]:
+            meta = video.get("metadataMatch", {})
+            kw_fields = meta.get("keywordMatchedIn", [])
+            title_bonus = 0 if "title" in kw_fields else (1 if kw_fields else 2)
+            missing_cnt = len(meta.get("missingKeywordTerms", []))
+            matched_cnt = len(meta.get("matchedKeywordTerms", []))
+            return (title_bonus, missing_cnt, -matched_cnt)
+
+        return sorted(annotated, key=kw_sort_key)
+
+    def sort_key(video: dict[str, Any]) -> tuple[int, int, int, int, int]:
         meta = video.get("metadataMatch", {})
         level = meta.get("matchLevel", "uncertain")
         in_fields = meta.get("personMatchedIn", [])
         title_bonus = 0 if "title" in in_fields else 1
+        kw_fields = meta.get("keywordMatchedIn", [])
+        kw_phrase_bonus = 0 if "title" in kw_fields else (1 if kw_fields else 2)
         kw_matches = len(meta.get("matchedKeywordTerms", []))
         person_matches = len(meta.get("matchedPersonTerms", []))
-        return (_MATCH_PRIORITY.get(level, 2), title_bonus, -kw_matches, -person_matches)
+        return (
+            _MATCH_PRIORITY.get(level, 2),
+            title_bonus,
+            kw_phrase_bonus,
+            -kw_matches,
+            -person_matches,
+        )
 
     return sorted(annotated, key=sort_key)
 
@@ -1070,6 +1203,49 @@ def fetch_video_comment_counts(
     }
 
 
+def _filter_videos(
+    videos: list[dict[str, Any]],
+    *,
+    selected_channel_id: str | None = None,
+    published_after: str | None = None,
+    exclude_irrelevant: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Apply strict channel, date-cutoff, and optional metadata-relevance filters."""
+    cutoff_ts = _parse_published_timestamp(published_after) if published_after else None
+    kept: list[dict[str, Any]] = []
+    excluded_wrong_channel = 0
+    excluded_before_date = 0
+    excluded_irrelevant = 0
+
+    for video in videos:
+        if selected_channel_id:
+            video_channel_id = _clean_text(video.get("channelId"))
+            if video_channel_id != selected_channel_id:
+                excluded_wrong_channel += 1
+                continue
+
+        if cutoff_ts is not None:
+            pub_ts = _parse_published_timestamp(video.get("publishedAt"))
+            if pub_ts is None or pub_ts < cutoff_ts:
+                excluded_before_date += 1
+                continue
+
+        if exclude_irrelevant:
+            meta = video.get("metadataMatch") or {}
+            if meta.get("isRelevant") is False:
+                excluded_irrelevant += 1
+                continue
+
+        kept.append(video)
+
+    return kept, {
+        "rawCandidatesCount": len(videos),
+        "excludedWrongChannelCount": excluded_wrong_channel,
+        "excludedBeforeDateCount": excluded_before_date,
+        "excludedIrrelevantCount": excluded_irrelevant,
+    }
+
+
 def search_videos(
     api_key: str,
     person_name: str | None = "",
@@ -1080,12 +1256,18 @@ def search_videos(
     max_results: int = DEFAULT_MAX_RESULTS,
     now_utc: datetime | None = None,
     search_order: str | None = DEFAULT_SEARCH_ORDER,
+    exclude_irrelevant: bool = False,
 ) -> dict[str, Any]:
     """Validate inputs, resolve any channel filter, and search YouTube videos.
 
     Date filtering (publishedAfter) and search ordering (relevance vs. date)
     are independent. Defaults to relevance ordering so date-filtered searches
     do not return unrelated recent uploads ahead of relevant videos.
+
+    When ``exclude_irrelevant=True``, requests a larger candidate pool in the
+    same single 100-unit ``search.list`` call, drops wrong-channel, pre-cutoff,
+    and clearly unrelated videos based on snippet metadata, then returns up to
+    ``max_results`` relevant videos.
 
     Returns a normalized result dictionary with status:
     - "ok": search completed (videos may be empty if no matches exist)
@@ -1120,6 +1302,7 @@ def search_videos(
         "combinedQuery": combined_query,
         "publishedAfter": published_after,
         "searchOrder": validated["search_order"],
+        "excludeIrrelevant": bool(exclude_irrelevant),
     }
 
     selected_channel: dict[str, str] | None = None
@@ -1140,7 +1323,8 @@ def search_videos(
                 "totalResults": 0,
                 "videos": [],
                 "message": (
-                    f"No YouTube channel found matching '{validated['channel_name']}'."
+                    f"No YouTube channel found matching '{validated['channel_name']}'. "
+                    "No videos from unrelated channels were substituted."
                 ),
             }
         if resolution["status"] == "confirmation_required":
@@ -1175,16 +1359,26 @@ def search_videos(
             }
         selected_channel = resolution["channel"]
 
+    # Fetching up to 50 items in a single search.list call still costs 100 units.
+    # When strict relevance filtering is enabled, inspect a wider pool so
+    # dropping irrelevant items does not needlessly leave empty results.
+    api_max_results = (
+        min(max(validated["max_results"] * 3, 15), MAX_ALLOWED_RESULTS)
+        if exclude_irrelevant
+        else validated["max_results"]
+    )
+
     params: dict[str, Any] = {
         "part": "snippet",
         "type": "video",
-        "maxResults": validated["max_results"],
+        "maxResults": api_max_results,
         "order": validated["search_order"],
     }
     if combined_query:
         params["q"] = combined_query
-    if selected_channel and selected_channel.get("channelId"):
-        params["channelId"] = selected_channel["channelId"]
+    selected_channel_id = selected_channel.get("channelId") if selected_channel else None
+    if selected_channel_id:
+        params["channelId"] = selected_channel_id
     if published_after:
         params["publishedAfter"] = published_after
 
@@ -1200,12 +1394,38 @@ def search_videos(
             stage="video_search",
             estimated_quota_attempted=channel_lookup_quota + 100,
         ) from None
-    videos = _rank_videos_by_metadata_match(
+    ranked_videos = _rank_videos_by_metadata_match(
         raw_videos,
         person_name=validated["person_name"],
         keyword=validated["keyword"],
         search_order=validated["search_order"],
     )
+    filtered_videos, filter_stats = _filter_videos(
+        ranked_videos,
+        selected_channel_id=selected_channel_id,
+        published_after=published_after,
+        exclude_irrelevant=exclude_irrelevant,
+    )
+    videos = filtered_videos[: validated["max_results"]]
+
+    total_excluded = (
+        filter_stats["excludedWrongChannelCount"]
+        + filter_stats["excludedBeforeDateCount"]
+        + filter_stats["excludedIrrelevantCount"]
+    )
+    if videos:
+        empty_or_info_message = ""
+    elif filter_stats["rawCandidatesCount"] > 0 and total_excluded > 0:
+        empty_or_info_message = (
+            f"YouTube returned {filter_stats['rawCandidatesCount']} candidate video(s), "
+            f"but none matched your search criteria "
+            f"({filter_stats['excludedIrrelevantCount']} irrelevant, "
+            f"{filter_stats['excludedBeforeDateCount']} before start date, "
+            f"{filter_stats['excludedWrongChannelCount']} from another channel). "
+            "Try broadening your query or adjusting the monitoring start date."
+        )
+    else:
+        empty_or_info_message = "No matching YouTube videos found."
 
     return {
         "status": "ok",
@@ -1214,5 +1434,8 @@ def search_videos(
         "channelOptions": [],
         "totalResults": len(videos),
         "videos": videos,
-        "message": "" if videos else "No matching YouTube videos found.",
+        "filterStats": filter_stats,
+        "relevanceFilterEnabled": bool(exclude_irrelevant),
+        "relevancePolicy": RELEVANCE_POLICY_SUMMARY,
+        "message": empty_or_info_message,
     }

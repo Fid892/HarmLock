@@ -339,6 +339,19 @@ def _aggregate_overall_severity_summary(videos: List[Dict[str, Any]]) -> Dict[st
     }
 
 
+def _sort_videos_by_severity(videos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rank videos by actual ML severity, then harmful count, then fetched count."""
+
+    def sort_key(video: Dict[str, Any]) -> Tuple[int, int, int]:
+        sev = video.get("highestSeverity")
+        rank = SEVERITY_RANK.get(sev, 0) if isinstance(sev, str) else 0
+        harmful = int(video.get("harmfulCommentCount", 0) or 0)
+        fetched = int(video.get("fetchedCommentCount", 0) or 0)
+        return (-rank, -harmful, -fetched)
+
+    return sorted(videos, key=sort_key)
+
+
 def run_youtube_detection_with_ml(
     *,
     api_key: Optional[str] = None,
@@ -362,6 +375,8 @@ def run_youtube_detection_with_ml(
     max_reply_pages_per_parent: int = DEFAULT_MAX_REPLY_PAGES_PER_PARENT,
     max_total_reply_pages: int = DEFAULT_MAX_TOTAL_REPLY_PAGES,
     classify_comments: bool = True,
+    exclude_irrelevant: bool = True,
+    sort_by_severity: bool = False,
 ) -> Dict[str, Any]:
     """Execute YouTube detection pipeline and classify fetched comments with ML.
 
@@ -408,6 +423,7 @@ def run_youtube_detection_with_ml(
         max_replies_per_parent=max_replies_per_parent,
         max_reply_pages_per_parent=max_reply_pages_per_parent,
         max_total_reply_pages=max_total_reply_pages,
+        exclude_irrelevant=exclude_irrelevant,
     )
 
     result = dict(pipeline_result)
@@ -457,6 +473,9 @@ def run_youtube_detection_with_ml(
 
     overall_summary = _aggregate_overall_severity_summary(enriched_videos)
     overall_ml_status = _derive_ml_status(overall_summary, classify_enabled=classify_comments)
+
+    if sort_by_severity and classify_comments:
+        enriched_videos = _sort_videos_by_severity(enriched_videos)
 
     result["videos"] = enriched_videos
     result["severitySummary"] = overall_summary

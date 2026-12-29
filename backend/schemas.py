@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 UserRoleLiteral = Literal["normal", "creator"]
 ReportStatusLiteral = Literal["Draft", "Generated"]
+SeverityLiteral = Literal["Neither", "Low", "Moderate", "Severe"]
 
 
 class RegisterRequest(BaseModel):
@@ -162,6 +163,17 @@ class EvidenceCreate(BaseModel):
     author_handle: str = Field(..., min_length=1, max_length=255)
     video_url: str = Field(..., min_length=1, max_length=2048)
     is_demo: bool = False
+    video_id: str | None = Field(default=None, max_length=64)
+    video_title: str | None = Field(default=None, max_length=500)
+    channel_id: str | None = Field(default=None, max_length=128)
+    channel_name: str | None = Field(default=None, max_length=255)
+    author_name: str | None = Field(default=None, max_length=255)
+    comment_url: str | None = Field(default=None, max_length=2048)
+    comment_published_at: str | None = Field(default=None, max_length=100)
+    ml_severity: SeverityLiteral | None = None
+    ml_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    classification: str | None = Field(default=None, max_length=255)
+    explanation: str | None = Field(default=None, max_length=5000)
 
     @field_validator("comment_id")
     @classmethod
@@ -192,17 +204,109 @@ class EvidenceCreate(BaseModel):
     def validate_video_url(cls, value: str) -> str:
         return _validate_http_url(value)
 
+    @field_validator("comment_url")
+    @classmethod
+    def validate_comment_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_http_url(value)
+
+
+class DetectedCommentEvidenceInput(BaseModel):
+    comment_id: str = Field(..., min_length=1, max_length=255)
+    comment_text: str = Field(..., min_length=1, max_length=10000)
+    author_name: str | None = Field(default=None, max_length=255)
+    author_handle: str | None = Field(default=None, max_length=255)
+    comment_url: str | None = Field(default=None, max_length=2048)
+    published_at: str | None = Field(default=None, max_length=100)
+    ml_severity: SeverityLiteral | None = None
+    ml_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    classification: str | None = Field(default=None, max_length=255)
+    explanation: str | None = Field(default=None, max_length=5000)
+    is_demo: bool = False
+
+    @field_validator("comment_id")
+    @classmethod
+    def validate_comment_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Comment ID must not be empty.")
+        return cleaned
+
+    @field_validator("comment_text")
+    @classmethod
+    def validate_comment_text(cls, value: str) -> str:
+        # Preserve exact original comment text bytes for SHA-256 hashing.
+        if not value or not value.strip():
+            raise ValueError("Comment text must not be empty.")
+        return value
+
+    @field_validator("comment_url")
+    @classmethod
+    def validate_comment_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_http_url(value)
+
+
+class CollectVideoEvidenceRequest(BaseModel):
+    incident_id: int | None = Field(default=None, gt=0)
+    incident_title: str | None = Field(default=None, max_length=255)
+    incident_description: str | None = Field(default=None, max_length=5000)
+    video_id: str = Field(..., min_length=1, max_length=64)
+    video_title: str = Field(..., min_length=1, max_length=500)
+    channel_id: str | None = Field(default=None, max_length=128)
+    channel_name: str | None = Field(default=None, max_length=255)
+    video_url: str = Field(..., min_length=1, max_length=2048)
+    comments: list[DetectedCommentEvidenceInput] = Field(..., min_length=1, max_length=1000)
+    include_benign: bool = False
+    selected_comment_ids: list[str] | None = None
+
+    @field_validator("video_id", "video_title")
+    @classmethod
+    def validate_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Video ID and title must not be empty.")
+        return cleaned
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_video_url(cls, value: str) -> str:
+        return _validate_http_url(value)
+
 
 class EvidenceResponse(BaseModel):
     id: int
     incident_id: int
+    video_id: str | None = None
+    video_title: str | None = None
+    channel_id: str | None = None
+    channel_name: str | None = None
     comment_id: str | None
     comment_text: str
+    author_name: str | None = None
     author_handle: str | None
     video_url: str
+    comment_url: str | None = None
+    comment_published_at: str | None = None
+    ml_severity: str | None = None
+    ml_confidence: float | None = None
+    classification: str | None = None
+    explanation: str | None = None
     captured_at: datetime
     sha256_hash: str
     is_demo: bool
+
+
+class CollectVideoEvidenceResponse(BaseModel):
+    incident: IncidentResponse
+    saved_count: int
+    skipped_duplicates: int
+    skipped_benign: int
+    skipped_unclassified: int
+    saved_evidence: list[EvidenceResponse]
+    all_incident_evidence: list[EvidenceResponse]
 
 
 class ReportCreate(BaseModel):
@@ -268,7 +372,12 @@ class ReportSummaryResponse(BaseModel):
     remarks: str
     status: str
     evidence_count: int
+    video_id: str | None = None
+    video_title: str | None = None
+    channel_name: str | None = None
     video_url: str | None = None
+    highest_severity: str | None = None
+    severity_counts: dict[str, int] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 
@@ -276,3 +385,20 @@ class ReportSummaryResponse(BaseModel):
 class ReportDetailResponse(ReportSummaryResponse):
     incident_description: str | None = None
     evidence: list[EvidenceResponse]
+
+
+class AlertResponse(BaseModel):
+    id: int
+    incident_id: int | None = None
+    video_id: str | None = None
+    title: str
+    description: str
+    category: str
+    severity: str
+    target_route: str
+    is_read: bool
+    created_at: datetime
+
+
+class AlertUpdateRequest(BaseModel):
+    is_read: bool
