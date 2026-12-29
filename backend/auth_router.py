@@ -55,6 +55,10 @@ else:
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
+# Precomputed dummy Argon2id hash used when an email is not found during login
+# to equalize verification timing and mitigate account enumeration.
+_DUMMY_PASSWORD_HASH = hash_password("harmlock-dummy-timing-guard-not-a-real-password")
+
 
 def is_email_delivery_configured() -> bool:
     return os.getenv("EMAIL_DELIVERY_CONFIGURED", "false").strip().lower() == "true"
@@ -215,10 +219,18 @@ def login_user(
         select(User).where(User.email == payload.email)
     ).scalar_one_or_none()
 
-    if user is None or not verify_password(payload.password, user.password_hash):
+    if user is None:
+        # Equalize response timing with a real Argon2id verify before rejecting.
+        verify_password(payload.password, _DUMMY_PASSWORD_HASH)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
+            detail="Invalid email or password. Please check your credentials or sign up if you do not have an account.",
+        )
+
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password. Please check your credentials or sign up if you do not have an account.",
         )
 
     if not user.is_active:

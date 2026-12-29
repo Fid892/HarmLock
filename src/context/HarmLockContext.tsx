@@ -10,6 +10,19 @@ import {
   INITIAL_USER_PROFILE,
   SAMPLE_DETECTED_VIDEOS,
 } from '../data/mockData';
+import { isLiveBackendConfigured } from '../services/apiClient';
+import {
+  getCurrentUserWithApi,
+  loginWithApi,
+  logoutWithApi,
+  mapBackendRole,
+  mapBackendUserToProfile,
+  registerWithApi,
+  type AuthActionResult,
+  type AuthUserResponse,
+  type LoginPayload,
+  type RegisterPayload,
+} from '../services/authService';
 import { evaluateCommentPolicy } from '../services/moderationEngine';
 import {
   executeCommentModerationAction,
@@ -43,16 +56,34 @@ interface EvidenceModalState {
   draftReport?: CybercrimeReport;
 }
 
+interface SessionNotice {
+  kind: 'expired' | 'offline';
+  title: string;
+  message: string;
+}
+
 interface HarmLockContextValue {
   isAuthenticated: boolean;
+  authChecking: boolean;
+  authSessionSource: 'backend' | 'demo' | null;
+  sessionNotice: SessionNotice | null;
+  clearSessionNotice: () => void;
   userRole: UserRole;
   setUserRole: (role: UserRole) => void;
   authScreen: AuthScreen;
   setAuthScreen: (screen: AuthScreen) => void;
 
-  login: (email: string, role?: UserRole) => void;
-  register: (name: string, email: string, role: UserRole) => void;
-  logout: () => void;
+  login: (
+    payload: LoginPayload,
+    options?: { silent?: boolean }
+  ) => Promise<AuthActionResult<AuthUserResponse>>;
+  register: (
+    payload: RegisterPayload,
+    options?: { deferNavigation?: boolean; silent?: boolean }
+  ) => Promise<AuthActionResult<AuthUserResponse>>;
+  completePendingRegistration: (user: AuthUserResponse) => void;
+  enterDemoMode: (role: UserRole, email?: string) => void;
+  logout: () => Promise<void>;
 
   currentRoute: NavRoute;
   navigate: (route: NavRoute, options?: { reportsFilter?: ReportsTabFilter; severityTab?: Exclude<SeverityLevel, 'Neither'> }) => void;
@@ -137,6 +168,69 @@ const STORAGE_KEYS = {
   youtubeDemoChannel: 'harmlock-youtube-demo-channel-v1',
 };
 
+const EMPTY_USER_PROFILE: UserProfile = {
+  name: '',
+  email: '',
+  roleTitle: '',
+  organization: 'HarmLock Account',
+  avatarInitials: 'HL',
+};
+
+const ROUTE_TO_PATH: Record<NavRoute, string> = {
+  dashboard: '/dashboard',
+  search: '/search',
+  'latest-detected': '/latest-detected',
+  'creator-dashboard': '/creator-dashboard',
+  'channel-monitoring': '/channel-monitoring',
+  'videos-comments': '/videos-comments',
+  reports: '/reports',
+  notifications: '/notifications',
+  settings: '/settings',
+  'channel-settings': '/channel-settings',
+};
+
+const PATH_TO_ROUTE: Record<string, NavRoute> = Object.fromEntries(
+  Object.entries(ROUTE_TO_PATH).map(([route, path]) => [path, route as NavRoute])
+) as Record<string, NavRoute>;
+
+function normalizePath(pathname: string): string {
+  const cleaned = pathname.replace(/\/+$/, '');
+  return cleaned || '/';
+}
+
+function getAuthScreenFromPath(pathname: string): AuthScreen {
+  const path = normalizePath(pathname).toLowerCase();
+  if (path === '/register' || path === '/signup') return 'register';
+  if (path === '/forgot-password') return 'forgot-password';
+  return 'login';
+}
+
+function getPathForAuthScreen(screen: AuthScreen): string {
+  if (screen === 'register') return '/register';
+  if (screen === 'forgot-password') return '/forgot-password';
+  return '/login';
+}
+
+function replaceBrowserPath(path: string): void {
+  try {
+    if (normalizePath(window.location.pathname) !== path) {
+      window.history.replaceState(null, '', path);
+    }
+  } catch {
+    // ignore history errors in restricted environments
+  }
+}
+
+function pushBrowserPath(path: string): void {
+  try {
+    if (normalizePath(window.location.pathname) !== path) {
+      window.history.pushState(null, '', path);
+    }
+  } catch {
+    // ignore history errors in restricted environments
+  }
+}
+
 function loadStoredJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -180,9 +274,17 @@ function applyThemeDom(theme: ThemePreference) {
 
 export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authChecking, setAuthChecking] = useState(() => isLiveBackendConfigured());
+  const [authSessionSource, setAuthSessionSource] = useState<'backend' | 'demo' | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<SessionNotice | null>(null);
   const [userRole, setUserRoleState] = useState<UserRole>('normal');
-  const [authScreen, setAuthScreen] = useState<AuthScreen>('login');
-  const [currentRoute, setCurrentRoute] = useState<NavRoute>('dashboard');
+  const [authScreen, setAuthScreenState] = useState<AuthScreen>(() =>
+    getAuthScreenFromPath(window.location.pathname)
+  );
+  const [currentRoute, setCurrentRoute] = useState<NavRoute>(() => {
+    const matched = PATH_TO_ROUTE[normalizePath(window.location.pathname).toLowerCase()];
+    return matched || 'dashboard';
+  });
   const [reportsFilter, setReportsFilter] = useState<ReportsTabFilter>('all');
   const [creatorSeverityPreset, setCreatorSeverityPreset] = useState<'All' | SeverityLevel>('All');
   const [latestSeverityTab, setLatestSeverityTab] = useState<Exclude<SeverityLevel, 'Neither'>>('Severe');
@@ -212,7 +314,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     loadStoredJson(STORAGE_KEYS.youtubeDemoChannel, INITIAL_CONNECTED_CHANNEL)
   );
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
-  const [profile, setProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
+  const [profile, setProfile] = useState<UserProfile>(EMPTY_USER_PROFILE);
   const [settings, setSettings] = useState<AppSettings>(() => {
     let savedTheme: ThemePreference = 'light';
     try {
@@ -253,88 +355,342 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }, 4500);
   }, []);
 
+  const setAuthScreen = useCallback((screen: AuthScreen) => {
+    setAuthScreenState(screen);
+    if (screen === 'login' || screen === 'register' || screen === 'forgot-password') {
+      pushBrowserPath(getPathForAuthScreen(screen));
+    }
+  }, []);
+
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice(null);
+  }, []);
+
   const setUserRole = useCallback((role: UserRole) => {
     setUserRoleState(role);
-    setCurrentRoute(role === 'creator' ? 'creator-dashboard' : 'dashboard');
+    const nextRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+    setCurrentRoute(nextRoute);
+    pushBrowserPath(ROUTE_TO_PATH[nextRoute]);
     setMobileNavOpen(false);
   }, []);
 
-  const login = useCallback(
-    (email: string, role: UserRole = 'normal') => {
-      const cleanName = email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-      const initials = cleanName
-        .split(' ')
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((s) => s[0].toUpperCase())
-        .join('') || 'HL';
-      setProfile((prev) => ({
-        ...prev,
-        email,
-        name: email === INITIAL_USER_PROFILE.email ? INITIAL_USER_PROFILE.name : cleanName,
-        avatarInitials: email === INITIAL_USER_PROFILE.email ? INITIAL_USER_PROFILE.avatarInitials : initials,
-      }));
-      setUserRoleState(role);
-      setIsAuthenticated(true);
-      setCurrentRoute(role === 'creator' ? 'creator-dashboard' : 'dashboard');
-      pushToast({
-        variant: 'success',
-        title: `Signed in as ${role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
-        description: 'Demo session initialized. Switch roles anytime in Settings.',
-      });
+  const applyAuthenticatedProfile = useCallback((user: AuthUserResponse) => {
+    setProfile(mapBackendUserToProfile(user));
+  }, []);
+
+  const resolveRouteForRole = useCallback(
+    (requestedRoute: NavRoute | undefined, role: UserRole): { route: NavRoute; activeRole: UserRole } => {
+      const defaultRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+      const route = requestedRoute || defaultRoute;
+      const activeRole: UserRole =
+        route === 'creator-dashboard' ||
+        route === 'channel-monitoring' ||
+        route === 'videos-comments' ||
+        route === 'channel-settings'
+          ? 'creator'
+          : route === 'dashboard' ||
+              route === 'search' ||
+              route === 'latest-detected'
+            ? 'normal'
+            : role;
+      return { route, activeRole };
     },
-    [pushToast]
+    []
+  );
+
+  // Restore an active HTTP-only backend session on initial page load / refresh.
+  // Any unauthorized attempt to open a private route is redirected to /login.
+  useEffect(() => {
+    const initialPath = normalizePath(window.location.pathname).toLowerCase();
+    const requestedRoute = PATH_TO_ROUTE[initialPath];
+
+    if (!isLiveBackendConfigured()) {
+      setIsAuthenticated(false);
+      setAuthSessionSource(null);
+      setSessionNotice(null);
+      setProfile(EMPTY_USER_PROFILE);
+      const nextScreen = getAuthScreenFromPath(initialPath);
+      setAuthScreenState(nextScreen);
+      if (requestedRoute || initialPath !== getPathForAuthScreen(nextScreen)) {
+        replaceBrowserPath(getPathForAuthScreen(nextScreen));
+      }
+      setAuthChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await getCurrentUserWithApi();
+        if (cancelled) return;
+        if (res.ok && res.data) {
+          const user = res.data;
+          const mappedRole = mapBackendRole(user.role);
+          const { route, activeRole } = resolveRouteForRole(requestedRoute, mappedRole);
+          applyAuthenticatedProfile(user);
+          setUserRoleState(activeRole);
+          setAuthSessionSource('backend');
+          setSessionNotice(null);
+          setIsAuthenticated(true);
+          setCurrentRoute(route);
+          replaceBrowserPath(ROUTE_TO_PATH[route]);
+        } else {
+          setIsAuthenticated(false);
+          setAuthSessionSource(null);
+          setProfile(EMPTY_USER_PROFILE);
+
+          if (res.networkError) {
+            setSessionNotice({
+              kind: 'offline',
+              title: 'Backend Server Unreachable',
+              message:
+                res.error ||
+                'Could not verify your session because the HarmLock backend server is offline.',
+            });
+          } else if (
+            res.status === 401 &&
+            res.error &&
+            /(expired|invalid|signed out|no longer active)/i.test(res.error)
+          ) {
+            setSessionNotice({
+              kind: 'expired',
+              title: 'Session Expired',
+              message: res.error,
+            });
+          } else {
+            setSessionNotice(null);
+          }
+
+          const nextScreen = getAuthScreenFromPath(initialPath);
+          setAuthScreenState(nextScreen);
+          replaceBrowserPath(getPathForAuthScreen(nextScreen));
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecking(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyAuthenticatedProfile, resolveRouteForRole]);
+
+  // Guard browser Back / Forward navigation against unauthorized access to private routes.
+  useEffect(() => {
+    if (authChecking) return;
+
+    const handlePopState = () => {
+      const path = normalizePath(window.location.pathname).toLowerCase();
+      const matchedRoute = PATH_TO_ROUTE[path];
+
+      if (!isAuthenticated) {
+        const nextScreen = getAuthScreenFromPath(path);
+        setAuthScreenState(nextScreen);
+        if (matchedRoute || path !== getPathForAuthScreen(nextScreen)) {
+          replaceBrowserPath(getPathForAuthScreen(nextScreen));
+        }
+        return;
+      }
+
+      if (matchedRoute) {
+        setCurrentRoute(matchedRoute);
+      } else {
+        const fallbackRoute: NavRoute =
+          userRole === 'creator' ? 'creator-dashboard' : 'dashboard';
+        setCurrentRoute(fallbackRoute);
+        replaceBrowserPath(ROUTE_TO_PATH[fallbackRoute]);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [authChecking, isAuthenticated, userRole]);
+
+  const login = useCallback(
+    async (
+      payload: LoginPayload,
+      options?: { silent?: boolean }
+    ): Promise<AuthActionResult<AuthUserResponse>> => {
+      const res = await loginWithApi(payload);
+      if (!res.ok || !res.data) {
+        return res;
+      }
+
+      const role = mapBackendRole(res.data.role);
+      const nextRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+      applyAuthenticatedProfile(res.data);
+      setUserRoleState(role);
+      setAuthSessionSource('backend');
+      setSessionNotice(null);
+      setIsAuthenticated(true);
+      setCurrentRoute(nextRoute);
+      replaceBrowserPath(ROUTE_TO_PATH[nextRoute]);
+
+      if (!options?.silent) {
+        pushToast({
+          variant: 'success',
+          title: `Signed in as ${role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
+          description: 'Your session is active and protected by an HTTP-only cookie.',
+        });
+      }
+
+      return res;
+    },
+    [applyAuthenticatedProfile, pushToast]
   );
 
   const register = useCallback(
-    (name: string, email: string, role: UserRole) => {
-      const initials =
-        name
-          .trim()
-          .split(/\s+/)
-          .slice(0, 2)
-          .map((p) => p[0]?.toUpperCase() || '')
-          .join('') || 'HL';
-      setProfile((prev) => ({
-        ...prev,
-        name: name.trim() || prev.name,
-        email: email.trim() || prev.email,
-        avatarInitials: initials,
-      }));
+    async (
+      payload: RegisterPayload,
+      options?: { deferNavigation?: boolean; silent?: boolean }
+    ): Promise<AuthActionResult<AuthUserResponse>> => {
+      const res = await registerWithApi(payload);
+      if (!res.ok || !res.data) {
+        return res;
+      }
+
+      applyAuthenticatedProfile(res.data);
+      const role = mapBackendRole(res.data.role);
       setUserRoleState(role);
+      setAuthSessionSource('backend');
+      setSessionNotice(null);
+
+      if (!options?.deferNavigation) {
+        const nextRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+        setIsAuthenticated(true);
+        setCurrentRoute(nextRoute);
+        replaceBrowserPath(ROUTE_TO_PATH[nextRoute]);
+        if (!options?.silent) {
+          pushToast({
+            variant: 'success',
+            title: 'Account created',
+            description: `Welcome to HarmLock, ${res.data.name.trim() || res.data.email}. Your account is saved.`,
+          });
+        }
+      }
+
+      return res;
+    },
+    [applyAuthenticatedProfile, pushToast]
+  );
+
+  const completePendingRegistration = useCallback(
+    (user: AuthUserResponse) => {
+      const role = mapBackendRole(user.role);
+      const nextRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+      applyAuthenticatedProfile(user);
+      setUserRoleState(role);
+      setAuthSessionSource('backend');
+      setSessionNotice(null);
       setIsAuthenticated(true);
-      setCurrentRoute(role === 'creator' ? 'creator-dashboard' : 'dashboard');
+      setCurrentRoute(nextRoute);
+      replaceBrowserPath(ROUTE_TO_PATH[nextRoute]);
       pushToast({
         variant: 'success',
         title: 'Account created',
-        description: `Welcome to HarmLock, ${name.trim() || email}.`,
+        description: `Welcome to HarmLock, ${user.name.trim() || user.email}. Your account is saved.`,
+      });
+    },
+    [applyAuthenticatedProfile, pushToast]
+  );
+
+  // Demo mode is strictly disabled whenever the live backend is configured.
+  const enterDemoMode = useCallback(
+    (role: UserRole, email?: string) => {
+      if (isLiveBackendConfigured()) {
+        return;
+      }
+      const demoEmail = email?.trim() || INITIAL_USER_PROFILE.email;
+      const demoName =
+        demoEmail === INITIAL_USER_PROFILE.email
+          ? INITIAL_USER_PROFILE.name
+          : demoEmail
+              .split('@')[0]
+              .replace(/[._]/g, ' ')
+              .replace(/\b\w/g, (c) => c.toUpperCase());
+      const demoInitials =
+        demoName
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((part) => part[0].toUpperCase())
+          .join('') || 'HL';
+
+      setProfile({
+        name: demoName,
+        email: demoEmail,
+        roleTitle: role === 'creator' ? 'YouTube Content Creator' : 'Normal User',
+        organization: 'HarmLock Demo Preview',
+        avatarInitials: demoInitials,
+      });
+      const nextRoute: NavRoute = role === 'creator' ? 'creator-dashboard' : 'dashboard';
+      setUserRoleState(role);
+      setAuthSessionSource('demo');
+      setSessionNotice(null);
+      setIsAuthenticated(true);
+      setCurrentRoute(nextRoute);
+      replaceBrowserPath(ROUTE_TO_PATH[nextRoute]);
+      pushToast({
+        variant: 'info',
+        title: `Demo mode: ${role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
+        description: 'Live backend is disabled. Exploring with sample preview data.',
       });
     },
     [pushToast]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    const wasBackendSession = authSessionSource === 'backend' || isLiveBackendConfigured();
+    const res = wasBackendSession ? await logoutWithApi() : null;
+
     setIsAuthenticated(false);
-    setAuthScreen('login');
+    setAuthSessionSource(null);
+    setSessionNotice(null);
+    setProfile(EMPTY_USER_PROFILE);
+    setUserRoleState('normal');
+    setCurrentRoute('dashboard');
+    setAuthScreenState('login');
     setMobileNavOpen(false);
+    replaceBrowserPath('/login');
+
+    if (res && !res.ok && res.mode === 'live') {
+      pushToast({
+        variant: 'warning',
+        title: 'Signed out locally',
+        description:
+          res.error || 'Could not reach the backend to confirm server-side logout.',
+      });
+      return;
+    }
+
     pushToast({
       variant: 'info',
       title: 'Signed out safely',
-      description: 'Your saved incidents and report drafts remain stored locally.',
+      description: wasBackendSession
+        ? 'Your server session has been revoked.'
+        : 'Demo preview closed.',
     });
-  }, [pushToast]);
+  }, [authSessionSource, pushToast]);
 
   const navigate = useCallback(
     (
       route: NavRoute,
       options?: { reportsFilter?: ReportsTabFilter; severityTab?: Exclude<SeverityLevel, 'Neither'> }
     ) => {
+      if (!isAuthenticated) {
+        setAuthScreenState('login');
+        replaceBrowserPath('/login');
+        return;
+      }
       setCurrentRoute(route);
+      pushBrowserPath(ROUTE_TO_PATH[route]);
       if (options?.reportsFilter) setReportsFilter(options.reportsFilter);
       if (options?.severityTab) setLatestSeverityTab(options.severityTab);
       setMobileNavOpen(false);
     },
-    []
+    [isAuthenticated]
   );
 
   const addMonitoredIncident = useCallback(
@@ -934,12 +1290,18 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     <HarmLockContext.Provider
       value={{
         isAuthenticated,
+        authChecking,
+        authSessionSource,
+        sessionNotice,
+        clearSessionNotice,
         userRole,
         setUserRole,
         authScreen,
         setAuthScreen,
         login,
         register,
+        completePendingRegistration,
+        enterDemoMode,
         logout,
         currentRoute,
         navigate,

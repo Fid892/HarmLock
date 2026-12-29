@@ -16,7 +16,11 @@ import { ReportsPage } from './pages/shared/ReportsPage';
 import { SettingsPage } from './pages/shared/SettingsPage';
 
 const ActiveRouteView: React.FC = () => {
-  const { currentRoute, userRole } = useHarmLock();
+  const { isAuthenticated, currentRoute, userRole } = useHarmLock();
+
+  if (!isAuthenticated) {
+    return null;
+  }
 
   switch (currentRoute) {
     // Normal user routes
@@ -51,7 +55,21 @@ const ActiveRouteView: React.FC = () => {
 };
 
 const RootRouter: React.FC = () => {
-  const { isAuthenticated } = useHarmLock();
+  const { isAuthenticated, authChecking } = useHarmLock();
+
+  if (authChecking) {
+    return (
+      <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] flex flex-col items-center justify-center gap-3 p-6">
+        <div
+          className="w-8 h-8 rounded-full border-2 border-[var(--hl-border-strong)] border-t-[var(--hl-electric)] animate-spin"
+          aria-hidden="true"
+        />
+        <p className="text-sm font-medium text-[var(--hl-text-secondary)]">
+          Checking session...
+        </p>
+      </div>
+    );
+  }
 
   return (
     <>

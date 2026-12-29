@@ -1,17 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Circle,
   Eye,
   EyeOff,
   FileText,
+  Info,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
   Monitor,
   ShieldAlert,
   ShieldCheck,
+  User,
   UserCheck,
   Youtube,
 } from 'lucide-react';
@@ -20,7 +25,112 @@ import { CyberBackground } from '../../components/graphics/CyberBackground';
 import { SecurityAssurancePill } from '../../components/ui/Primitives';
 import { YouTubeOAuthWorkspace } from '../../components/youtube-oauth/YouTubeOAuthWorkspace';
 import { useHarmLock } from '../../context/HarmLockContext';
+import { isLiveBackendConfigured } from '../../services/apiClient';
+import {
+  checkBackendHealth,
+  getPasswordRuleChecks,
+  isValidEmail,
+  requestPasswordResetWithApi,
+  validateLoginForm,
+  validateRegisterForm,
+  type AuthUserResponse,
+  type BackendHealthStatus,
+  type LoginFieldErrors,
+  type RegisterFieldErrors,
+} from '../../services/authService';
 import type { UserRole } from '../../types/harmlock';
+
+interface StatusNotice {
+  kind: 'backend-missing' | 'error' | 'info';
+  title: string;
+  message: string;
+}
+
+const FieldError: React.FC<{ id: string; message?: string }> = ({ id, message }) => {
+  if (!message) return null;
+  return (
+    <p
+      id={id}
+      role="alert"
+      className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-[var(--hl-severe-fg)]"
+    >
+      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>{message}</span>
+    </p>
+  );
+};
+
+const AuthStatusBanner: React.FC<{ notice: StatusNotice | null }> = ({ notice }) => {
+  if (!notice) return null;
+
+  const isError = notice.kind === 'error';
+  const style = isError
+    ? 'border-[var(--hl-severe-border)] bg-[var(--hl-severe-bg)] text-[var(--hl-severe-fg)]'
+    : notice.kind === 'backend-missing'
+      ? 'border-[var(--hl-warning-border)] bg-[var(--hl-warning-bg)] text-[var(--hl-warning-fg)]'
+      : 'border-[var(--hl-accent-border)] bg-[var(--hl-accent-bg)] text-[var(--hl-accent-fg)]';
+
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      className={`rounded-xl border px-3.5 py-3 text-xs leading-relaxed ${style}`}
+    >
+      <div className="flex items-start gap-2.5">
+        {isError ? (
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+        ) : (
+          <Info className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+        )}
+        <div className="space-y-1">
+          <p className="font-semibold">{notice.title}</p>
+          <p className="text-[var(--hl-text-secondary)]">{notice.message}</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const BackendStatusBadge: React.FC<{ health: BackendHealthStatus | null }> = ({ health }) => {
+  if (!health) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--hl-text-muted)] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--hl-text-muted)] animate-pulse" aria-hidden="true" />
+        Checking API...
+      </span>
+    );
+  }
+
+  if (health.state === 'connected') {
+    const dbLabel =
+      health.database === 'postgresql'
+        ? 'PostgreSQL'
+        : health.database === 'sqlite'
+          ? 'SQLite'
+          : '';
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-success-border)] bg-[var(--hl-success-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--hl-success-fg)] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+        {dbLabel ? `Backend Connected (${dbLabel})` : 'Backend Connected'}
+      </span>
+    );
+  }
+
+  if (health.state === 'offline') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-danger-border)] bg-[var(--hl-danger-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--hl-danger-fg)] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-red-500" aria-hidden="true" />
+        Backend Offline
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hl-warning-border)] bg-[var(--hl-warning-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--hl-warning-fg)] whitespace-nowrap">
+      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+      Demo Mode
+    </span>
+  );
+};
 
 export const AuthExperience: React.FC = () => {
   const {
@@ -28,14 +138,33 @@ export const AuthExperience: React.FC = () => {
     setAuthScreen,
     login,
     register,
-    pushToast,
+    completePendingRegistration,
+    enterDemoMode,
+    sessionNotice,
+    clearSessionNotice,
   } = useHarmLock();
 
-  // Login form state
-  const [loginEmail, setLoginEmail] = useState('elena.vance@harmlock-sec.edu');
-  const [loginPassword, setLoginPassword] = useState('HarmLock#2026');
+  const liveBackendEnabled = isLiveBackendConfigured();
+  const [backendHealth, setBackendHealth] = useState<BackendHealthStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    checkBackendHealth().then((status) => {
+      if (!cancelled) setBackendHealth(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authScreen]);
+
+  // Login form state (starts empty — never pre-fill hardcoded credentials)
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPwd, setShowLoginPwd] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState(false);
+  const [loginErrors, setLoginErrors] = useState<LoginFieldErrors>({});
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [loginNotice, setLoginNotice] = useState<StatusNotice | null>(null);
 
   // Register form state
   const [regName, setRegName] = useState('');
@@ -43,61 +172,216 @@ export const AuthExperience: React.FC = () => {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPwd, setShowRegPwd] = useState(false);
+  const [showRegConfirmPwd, setShowRegConfirmPwd] = useState(false);
   const [regRole, setRegRole] = useState<UserRole>('normal');
-  const [regPwdError, setRegPwdError] = useState('');
+  const [regErrors, setRegErrors] = useState<RegisterFieldErrors>({});
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regNotice, setRegNotice] = useState<StatusNotice | null>(null);
 
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotNotice, setForgotNotice] = useState<StatusNotice | null>(null);
 
-  // Google / Onboarding email
-  const [pendingGoogleEmail, setPendingGoogleEmail] = useState('elena.vance@harmlock-sec.edu');
+  // Verified backend user held during optional creator YouTube onboarding after registration.
+  const [pendingBackendUser, setPendingBackendUser] = useState<AuthUserResponse | null>(null);
+  const [demoPreviewEmail, setDemoPreviewEmail] = useState('demo.user@harmlock.local');
 
-  const handleLoginSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  // Block demo-only / unauthenticated onboarding screens when live backend is enabled.
+  useEffect(() => {
+    if (authScreen === 'role-select' && liveBackendEnabled) {
+      setAuthScreen('login');
+      return;
+    }
+    if (authScreen === 'connect-youtube' && liveBackendEnabled && !pendingBackendUser) {
+      setAuthScreen('login');
+    }
+  }, [authScreen, liveBackendEnabled, pendingBackendUser, setAuthScreen]);
+
+  // Clear inline notices when switching between auth screens.
+  useEffect(() => {
+    setLoginNotice(null);
+    setRegNotice(null);
+    setForgotNotice(null);
+    setLoginErrors({});
+    setRegErrors({});
+    setForgotError('');
+    setShowLoginPwd(false);
+    setShowRegPwd(false);
+    setShowRegConfirmPwd(false);
+    window.scrollTo({ top: 0 });
+  }, [authScreen]);
+
+  const handleLoginSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!e.currentTarget.checkValidity()) {
-      e.currentTarget.reportValidity();
-      return;
-    }
-    login(loginEmail, 'normal');
-  };
+    if (loginSubmitting) return;
+    setLoginNotice(null);
+    clearSessionNotice();
 
-  const handleRegisterSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setRegPwdError('');
-    if (!e.currentTarget.checkValidity()) {
-      e.currentTarget.reportValidity();
+    const errors = validateLoginForm(loginEmail, loginPassword);
+    setLoginErrors(errors);
+    if (Object.keys(errors).length > 0) {
       return;
     }
-    if (regPassword !== regConfirmPassword) {
-      setRegPwdError('Passwords do not match. Please re-enter matching passwords.');
-      return;
-    }
-    if (regRole === 'creator') {
-      setPendingGoogleEmail(regEmail);
-      setAuthScreen('connect-youtube');
-      pushToast({
-        variant: 'info',
-        title: 'Account details verified',
-        description: 'Next, connect your YouTube channel or continue in Demo Mode.',
+
+    setLoginSubmitting(true);
+    try {
+      const result = await login({
+        email: loginEmail,
+        password: loginPassword,
+        rememberMe,
       });
-      return;
+
+      if (result.ok && result.data) {
+        setPendingBackendUser(null);
+        return;
+      }
+
+      if (result.networkError) {
+        setBackendHealth({ state: 'offline' });
+      }
+
+      if (result.mode === 'unconfigured') {
+        setLoginNotice({
+          kind: 'backend-missing',
+          title: 'Backend Not Configured',
+          message:
+            result.error ||
+            'No authentication API is configured, so HarmLock did not sign you in.',
+        });
+        return;
+      }
+
+      setLoginNotice({
+        kind: 'error',
+        title: result.networkError ? 'Backend Server Unreachable' : 'Sign In Failed',
+        message: result.error || 'Invalid email or password. Please try again.',
+      });
+    } finally {
+      setLoginSubmitting(false);
     }
-    register(regName, regEmail, regRole);
   };
 
-  const handleForgotSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleRegisterSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!e.currentTarget.checkValidity()) {
-      e.currentTarget.reportValidity();
+    if (regSubmitting) return;
+    setRegNotice(null);
+    clearSessionNotice();
+
+    const errors = validateRegisterForm({
+      fullName: regName,
+      email: regEmail,
+      password: regPassword,
+      confirmPassword: regConfirmPassword,
+    });
+    setRegErrors(errors);
+    if (Object.keys(errors).length > 0) {
       return;
     }
-    setForgotSent(true);
-    pushToast({
-      variant: 'info',
-      title: 'Recovery instructions sent (Demo)',
-      description: 'Check your inbox simulation or return to Login.',
-    });
+
+    setRegSubmitting(true);
+    try {
+      const result = await register(
+        {
+          fullName: regName,
+          email: regEmail,
+          password: regPassword,
+          role: regRole,
+        },
+        { deferNavigation: regRole === 'creator' }
+      );
+
+      if (result.ok && result.data) {
+        if (regRole === 'creator') {
+          setPendingBackendUser(result.data);
+          setAuthScreen('connect-youtube');
+          return;
+        }
+        setPendingBackendUser(null);
+        return;
+      }
+
+      if (result.networkError) {
+        setBackendHealth({ state: 'offline' });
+      }
+
+      if (result.mode === 'unconfigured') {
+        setRegNotice({
+          kind: 'backend-missing',
+          title: 'Backend Not Configured',
+          message:
+            result.error ||
+            'No registration API is configured, so your account was not created.',
+        });
+        return;
+      }
+
+      setRegNotice({
+        kind: 'error',
+        title: result.networkError
+          ? 'Backend Server Unreachable'
+          : result.status === 409
+            ? 'Email Already Registered'
+            : 'Could Not Create Account',
+        message: result.error || 'Please review your details and try again.',
+      });
+    } finally {
+      setRegSubmitting(false);
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (forgotSubmitting) return;
+    setForgotNotice(null);
+
+    const trimmed = forgotEmail.trim();
+    if (!trimmed) {
+      setForgotError('Please enter your account email address.');
+      return;
+    }
+    if (!isValidEmail(trimmed)) {
+      setForgotError('Please enter a valid email address (for example, name@example.com).');
+      return;
+    }
+    setForgotError('');
+
+    setForgotSubmitting(true);
+    try {
+      const result = await requestPasswordResetWithApi(trimmed);
+      if (result.ok) {
+        setForgotNotice({
+          kind: 'info',
+          title: 'Recovery Request Sent',
+          message:
+            result.data?.message ||
+            'If an account matches that email, password recovery instructions have been sent.',
+        });
+        return;
+      }
+
+      if (result.networkError) {
+        setBackendHealth({ state: 'offline' });
+      }
+
+      setForgotNotice({
+        kind: result.mode === 'unconfigured' || result.status === 501 ? 'backend-missing' : 'error',
+        title:
+          result.mode === 'unconfigured'
+            ? 'Backend Not Configured'
+            : result.status === 501
+              ? 'Email Delivery Not Configured'
+              : result.networkError
+                ? 'Backend Server Unreachable'
+                : 'Recovery Request Failed',
+        message:
+          result.error ||
+          'Unable to process password recovery right now. No reset email was sent.',
+      });
+    } finally {
+      setForgotSubmitting(false);
+    }
   };
 
   // --- LOGIN SCREEN (Matches Sketch 1 Split Layout) ---
@@ -115,7 +399,6 @@ export const AuthExperience: React.FC = () => {
 
           {/* Center Hero Illustration + Title */}
           <div className="relative z-10 my-8 lg:my-auto max-w-lg mx-auto w-full text-center">
-            {/* Stylized Security Workstation Illustration */}
             <div className="mx-auto max-w-[340px] rounded-2xl border border-blue-500/30 bg-[#0D182F]/90 p-4 shadow-[0_20px_50px_rgba(2,6,23,0.7)] backdrop-blur-sm mb-7">
               <div className="flex items-center justify-between border-b border-slate-700/70 pb-2.5 mb-3">
                 <div className="flex items-center gap-1.5">
@@ -133,7 +416,7 @@ export const AuthExperience: React.FC = () => {
                 </div>
                 <div className="text-lg font-bold tracking-tight text-white">HarmLock</div>
                 <div className="text-[11px] text-slate-400 mt-0.5">
-                  AI Comment Screening & Evidence Vault
+                  AI Comment Screening &amp; Evidence Vault
                 </div>
                 <div className="mt-3 w-full grid grid-cols-3 gap-2 text-[10px]">
                   <div className="rounded-md bg-red-500/15 border border-red-400/35 py-1 text-red-200 font-semibold">
@@ -158,7 +441,6 @@ export const AuthExperience: React.FC = () => {
             </p>
           </div>
 
-          {/* 3 Feature Blocks matching Sketch 1 */}
           <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-xl mx-auto w-full">
             <div className="rounded-xl border border-blue-500/25 bg-[#0E1930]/85 p-3.5 text-center backdrop-blur-xs">
               <ShieldAlert className="w-4 h-4 text-blue-400 mx-auto mb-1.5" />
@@ -184,14 +466,12 @@ export const AuthExperience: React.FC = () => {
         {/* Right Login Form Column */}
         <section className="lg:col-span-6 flex flex-col justify-center p-6 sm:p-10 lg:p-14 hl-cyber-grid relative">
           <div className="max-w-md w-full mx-auto hl-card p-6 sm:p-8 space-y-5 hl-animate-in">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--hl-text)]">
                 <ShieldCheck className="w-4 h-4 text-[var(--hl-accent-fg)]" />
                 HarmLock Access Portal
               </span>
-              <span className="text-[11px] font-semibold hl-pill-accent rounded-full px-2.5 py-0.5">
-                Demo Ready
-              </span>
+              <BackendStatusBadge health={backendHealth} />
             </div>
 
             <div>
@@ -199,12 +479,12 @@ export const AuthExperience: React.FC = () => {
                 Welcome Back!
               </h2>
               <p className="text-sm text-[var(--hl-text-secondary)] mt-1">
-                Login to continue to your account. Normal users do not need a YouTube channel.
+                Login with your registered email and password. Normal users do not need a YouTube channel.
               </p>
             </div>
 
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
-              <div className="hl-field">
+            <form onSubmit={handleLoginSubmit} noValidate className="space-y-4">
+              <div>
                 <label
                   htmlFor="login-email"
                   className="block text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] mb-1.5"
@@ -216,18 +496,26 @@ export const AuthExperience: React.FC = () => {
                   <input
                     id="login-email"
                     type="email"
-                    required
                     autoComplete="email"
+                    disabled={loginSubmitting}
                     value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
+                    onChange={(e) => {
+                      setLoginEmail(e.target.value);
+                      if (loginErrors.email) {
+                        setLoginErrors((prev) => ({ ...prev, email: undefined }));
+                      }
+                      if (loginNotice) setLoginNotice(null);
+                    }}
                     placeholder="you@example.com"
+                    aria-invalid={Boolean(loginErrors.email)}
+                    aria-describedby={loginErrors.email ? 'login-email-error' : undefined}
                     className="hl-input pl-9"
                   />
                 </div>
-                <p className="hl-error-msg">Enter a valid email address.</p>
+                <FieldError id="login-email-error" message={loginErrors.email} />
               </div>
 
-              <div className="hl-field">
+              <div>
                 <label
                   htmlFor="login-password"
                   className="block text-xs font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] mb-1.5"
@@ -239,16 +527,24 @@ export const AuthExperience: React.FC = () => {
                   <input
                     id="login-password"
                     type={showLoginPwd ? 'text' : 'password'}
-                    required
-                    minLength={6}
                     autoComplete="current-password"
+                    disabled={loginSubmitting}
                     value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      if (loginErrors.password) {
+                        setLoginErrors((prev) => ({ ...prev, password: undefined }));
+                      }
+                      if (loginNotice) setLoginNotice(null);
+                    }}
                     placeholder="Enter your password"
+                    aria-invalid={Boolean(loginErrors.password)}
+                    aria-describedby={loginErrors.password ? 'login-password-error' : undefined}
                     className="hl-input pl-9 pr-10"
                   />
                   <button
                     type="button"
+                    disabled={loginSubmitting}
                     onClick={() => setShowLoginPwd((v) => !v)}
                     aria-label={showLoginPwd ? 'Hide password' : 'Show password'}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--hl-text-muted)] hover:text-[var(--hl-text)] cursor-pointer"
@@ -256,7 +552,7 @@ export const AuthExperience: React.FC = () => {
                     {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="hl-error-msg">Password must be at least 6 characters.</p>
+                <FieldError id="login-password-error" message={loginErrors.password} />
               </div>
 
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -264,6 +560,7 @@ export const AuthExperience: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={rememberMe}
+                    disabled={loginSubmitting}
                     onChange={(e) => setRememberMe(e.target.checked)}
                     className="rounded border-[var(--hl-border-strong)] accent-blue-500"
                   />
@@ -278,49 +575,37 @@ export const AuthExperience: React.FC = () => {
                 </button>
               </div>
 
+              <AuthStatusBanner
+                notice={
+                  loginNotice ||
+                  (sessionNotice
+                    ? {
+                        kind: sessionNotice.kind === 'expired' ? 'info' : 'error',
+                        title: sessionNotice.title,
+                        message: sessionNotice.message,
+                      }
+                    : null)
+                }
+              />
+
               <button
                 type="submit"
-                className="w-full hl-btn-primary rounded-lg py-2.5 px-4 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2"
+                disabled={loginSubmitting}
+                className="w-full hl-btn-primary rounded-lg py-2.5 px-4 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                Login
-                <ArrowRight className="w-4 h-4" />
+                {loginSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    Signing in...
+                  </>
+                ) : (
+                  <>
+                    Login
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
-
-            <div className="relative flex items-center py-1">
-              <div className="flex-1 border-t border-[var(--hl-border)]" />
-              <span className="px-3 text-xs text-[var(--hl-text-muted)] uppercase">or</span>
-              <div className="flex-1 border-t border-[var(--hl-border)]" />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPendingGoogleEmail(loginEmail || 'elena.vance@harmlock-sec.edu');
-                setAuthScreen('role-select');
-              }}
-              className="w-full rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] py-2.5 px-4 text-sm font-medium text-[var(--hl-text)] cursor-pointer flex items-center justify-center gap-2.5 transition-colors"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.17 7.21 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.03 14.04A7.18 7.18 0 0 1 4.65 12c0-.71.13-1.4.38-2.04V6.82H1.03A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.03 5.18l4-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.83c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.83 1.03 6.82l4 3.14c.98-2.94 3.73-5.13 6.97-5.13Z"
-                />
-              </svg>
-              Continue with Google
-            </button>
 
             <p className="text-center text-xs text-[var(--hl-text-secondary)]">
               Don&apos;t have an account?{' '}
@@ -333,29 +618,27 @@ export const AuthExperience: React.FC = () => {
               </button>
             </p>
 
-            {/* Separate, clearly visible Connect Your YouTube Channel card */}
-            <div className="rounded-xl border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <Youtube className="w-4 h-4 text-red-500 shrink-0" />
-                  <h3 className="text-sm font-semibold text-[var(--hl-text)]">
-                    Connect Your YouTube Channel
-                  </h3>
+            {/* Demo Mode & unauthenticated channel preview are ONLY shown when live backend is disabled */}
+            {!liveBackendEnabled && (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-1 border-t border-[var(--hl-border)]" />
+                  <span className="px-3 text-xs text-[var(--hl-text-muted)] uppercase">or</span>
+                  <div className="flex-1 border-t border-[var(--hl-border)]" />
                 </div>
-                <p className="text-xs text-[var(--hl-text-secondary)] leading-relaxed">
-                  Link your channel to monitor comments and detect cyberbullying automatically.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthScreen('connect-youtube');
-                }}
-                className="shrink-0 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-violet-fg)] cursor-pointer transition-colors"
-              >
-                Connect Channel
-              </button>
-            </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoPreviewEmail(loginEmail || 'demo.user@harmlock.local');
+                    setAuthScreen('role-select');
+                  }}
+                  className="w-full rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] py-2.5 px-4 text-sm font-medium text-[var(--hl-text)] cursor-pointer flex items-center justify-center gap-2.5 transition-colors"
+                >
+                  Explore Demo Workspace (Offline Preview)
+                </button>
+              </>
+            )}
           </div>
         </section>
       </div>
@@ -364,11 +647,21 @@ export const AuthExperience: React.FC = () => {
 
   // --- REGISTRATION PAGE ---
   if (authScreen === 'register') {
+    const passwordChecks = getPasswordRuleChecks(regPassword);
+    const passedCount = passwordChecks.filter((rule) => rule.passed).length;
+    const strengthPercent = (passedCount / passwordChecks.length) * 100;
+    const strengthColor =
+      passedCount <= 1
+        ? 'bg-[var(--hl-severe-solid)]'
+        : passedCount <= 3
+          ? 'bg-[var(--hl-moderate-solid)]'
+          : 'bg-[var(--hl-neither-solid)]';
+
     return (
       <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] flex items-center justify-center p-4 sm:p-8 relative overflow-hidden">
         <CyberBackground variant="auth" className="absolute inset-0 w-full h-full opacity-55" />
         <div className="relative z-10 w-full max-w-lg hl-card p-6 sm:p-8 space-y-5 hl-animate-in">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setAuthScreen('login')}
@@ -377,7 +670,10 @@ export const AuthExperience: React.FC = () => {
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Login
             </button>
-            <BrandLogo compact />
+            <div className="flex items-center gap-2">
+              <BackendStatusBadge health={backendHealth} />
+              <BrandLogo compact />
+            </div>
           </div>
 
           <div>
@@ -387,24 +683,24 @@ export const AuthExperience: React.FC = () => {
             </p>
           </div>
 
-          <form onSubmit={handleRegisterSubmit} className="space-y-4">
+          <form onSubmit={handleRegisterSubmit} noValidate className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setRegRole('normal')}
                 className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
                   regRole === 'normal'
-                    ? 'border-blue-500 bg-blue-500/12'
+                    ? 'border-[var(--hl-accent-border)] bg-[var(--hl-accent-bg)]'
                     : 'border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <UserCheck className="w-4 h-4 text-blue-400" />
-                  {regRole === 'normal' && <CheckCircle2 className="w-4 h-4 text-blue-400" />}
+                  <UserCheck className="w-4 h-4 text-[var(--hl-accent-fg)]" />
+                  {regRole === 'normal' && <CheckCircle2 className="w-4 h-4 text-[var(--hl-accent-fg)]" />}
                 </div>
                 <div className="mt-2 text-xs font-semibold text-[var(--hl-text)]">Normal User</div>
                 <div className="text-[11px] text-[var(--hl-text-secondary)] mt-0.5">
-                  Search public videos, collect evidence & generate reports.
+                  Search public videos, collect evidence &amp; generate reports.
                 </div>
               </button>
 
@@ -413,80 +709,106 @@ export const AuthExperience: React.FC = () => {
                 onClick={() => setRegRole('creator')}
                 className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
                   regRole === 'creator'
-                    ? 'border-violet-500 bg-violet-500/12'
+                    ? 'border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)]'
                     : 'border-[var(--hl-border)] bg-[var(--hl-surface-muted)] hover:border-[var(--hl-border-strong)]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <Youtube className="w-4 h-4 text-red-400" />
-                  {regRole === 'creator' && <CheckCircle2 className="w-4 h-4 text-violet-400" />}
+                  <Youtube className="w-4 h-4 text-red-500" />
+                  {regRole === 'creator' && <CheckCircle2 className="w-4 h-4 text-[var(--hl-violet-fg)]" />}
                 </div>
                 <div className="mt-2 text-xs font-semibold text-[var(--hl-text)]">
                   YouTube Creator
                 </div>
                 <div className="text-[11px] text-[var(--hl-text-secondary)] mt-0.5">
-                  Connect your channel via OAuth to monitor & moderate comments.
+                  Connect your channel via OAuth to monitor &amp; moderate comments.
                 </div>
               </button>
             </div>
 
-            <div className="hl-field">
+            <div>
               <label htmlFor="reg-name" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
                 Full Name
               </label>
-              <input
-                id="reg-name"
-                type="text"
-                required
-                autoComplete="name"
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                placeholder="e.g., Nadia Karim"
-                className="hl-input"
-              />
-              <p className="hl-error-msg">Please enter your full name.</p>
+              <div className="relative">
+                <User className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="reg-name"
+                  type="text"
+                  autoComplete="name"
+                  disabled={regSubmitting}
+                  value={regName}
+                  onChange={(e) => {
+                    setRegName(e.target.value);
+                    if (regErrors.fullName) setRegErrors((prev) => ({ ...prev, fullName: undefined }));
+                    if (regNotice) setRegNotice(null);
+                  }}
+                  placeholder="e.g., Nadia Karim"
+                  aria-invalid={Boolean(regErrors.fullName)}
+                  aria-describedby={regErrors.fullName ? 'reg-name-error' : undefined}
+                  className="hl-input pl-9"
+                />
+              </div>
+              <FieldError id="reg-name-error" message={regErrors.fullName} />
             </div>
 
-            <div className="hl-field">
+            <div>
               <label htmlFor="reg-email" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
                 Email Address
               </label>
-              <input
-                id="reg-email"
-                type="email"
-                required
-                autoComplete="email"
-                value={regEmail}
-                onChange={(e) => setRegEmail(e.target.value)}
-                placeholder="name@domain.com"
-                className="hl-input"
-              />
-              <p className="hl-error-msg">Enter a valid email address.</p>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="reg-email"
+                  type="email"
+                  autoComplete="email"
+                  disabled={regSubmitting}
+                  value={regEmail}
+                  onChange={(e) => {
+                    setRegEmail(e.target.value);
+                    if (regErrors.email) setRegErrors((prev) => ({ ...prev, email: undefined }));
+                    if (regNotice) setRegNotice(null);
+                  }}
+                  placeholder="name@domain.com"
+                  aria-invalid={Boolean(regErrors.email)}
+                  aria-describedby={regErrors.email ? 'reg-email-error' : undefined}
+                  className="hl-input pl-9"
+                />
+              </div>
+              <FieldError id="reg-email-error" message={regErrors.email} />
             </div>
 
-            <div className="hl-field">
-              <label htmlFor="reg-password" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
+            <div className="space-y-2">
+              <label htmlFor="reg-password" className="block text-xs font-semibold text-[var(--hl-text-secondary)]">
                 Password
               </label>
-              <p id="reg-pwd-hint" className="text-[11px] text-[var(--hl-text-muted)] mb-1.5">
-                Minimum 8 characters with uppercase, lowercase, and a number.
-              </p>
               <div className="relative">
+                <Lock className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="reg-password"
                   type={showRegPwd ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{8,}"
                   autoComplete="new-password"
-                  aria-describedby="reg-pwd-hint"
+                  disabled={regSubmitting}
+                  aria-invalid={Boolean(regErrors.password)}
+                  aria-describedby={regErrors.password ? 'reg-pwd-error reg-pwd-rules' : 'reg-pwd-rules'}
                   value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setRegPassword(value);
+                    setRegErrors((prev) => ({
+                      ...prev,
+                      password: undefined,
+                      confirmPassword:
+                        regConfirmPassword && value === regConfirmPassword ? undefined : prev.confirmPassword,
+                    }));
+                    if (regNotice) setRegNotice(null);
+                  }}
                   placeholder="Create a strong password"
-                  className="hl-input pr-10"
+                  className="hl-input pl-9 pr-10"
                 />
                 <button
                   type="button"
+                  disabled={regSubmitting}
                   onClick={() => setShowRegPwd((v) => !v)}
                   aria-label={showRegPwd ? 'Hide password' : 'Show password'}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--hl-text-muted)] hover:text-[var(--hl-text)] cursor-pointer"
@@ -494,42 +816,104 @@ export const AuthExperience: React.FC = () => {
                   {showRegPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <p className="hl-error-msg">
-                Password must be 8+ characters with upper, lower, and numeric characters.
-              </p>
+              <FieldError id="reg-pwd-error" message={regErrors.password} />
+
+              <div id="reg-pwd-rules" className="space-y-1.5 pt-0.5">
+                {regPassword.length > 0 && (
+                  <div className="h-1.5 w-full rounded-full bg-[var(--hl-surface-hover)] overflow-hidden" aria-hidden="true">
+                    <div
+                      className={`h-full transition-all duration-200 ${strengthColor}`}
+                      style={{ width: `${strengthPercent}%` }}
+                    />
+                  </div>
+                )}
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                  {passwordChecks.map((rule) => (
+                    <li
+                      key={rule.id}
+                      className={`flex items-center gap-1.5 ${
+                        rule.passed ? 'text-[var(--hl-success-fg)]' : 'text-[var(--hl-text-muted)]'
+                      }`}
+                    >
+                      {rule.passed ? (
+                        <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Circle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{rule.label}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </div>
 
-            <div className="hl-field">
+            <div>
               <label htmlFor="reg-confirm" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
                 Confirm Password
               </label>
-              <input
-                id="reg-confirm"
-                type={showRegPwd ? 'text' : 'password'}
-                required
-                autoComplete="new-password"
-                value={regConfirmPassword}
-                onChange={(e) => {
-                  setRegConfirmPassword(e.target.value);
-                  setRegPwdError('');
-                }}
-                placeholder="Re-enter password"
-                className="hl-input"
-              />
-              {regPwdError && (
-                <p className="hl-error-msg" data-visible="true">
-                  {regPwdError}
-                </p>
-              )}
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[var(--hl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="reg-confirm"
+                  type={showRegConfirmPwd ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  disabled={regSubmitting}
+                  value={regConfirmPassword}
+                  onChange={(e) => {
+                    setRegConfirmPassword(e.target.value);
+                    if (regErrors.confirmPassword) {
+                      setRegErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                    }
+                    if (regNotice) setRegNotice(null);
+                  }}
+                  placeholder="Re-enter password"
+                  aria-invalid={Boolean(regErrors.confirmPassword)}
+                  aria-describedby={regErrors.confirmPassword ? 'reg-confirm-error' : undefined}
+                  className="hl-input pl-9 pr-10"
+                />
+                <button
+                  type="button"
+                  disabled={regSubmitting}
+                  onClick={() => setShowRegConfirmPwd((v) => !v)}
+                  aria-label={showRegConfirmPwd ? 'Hide confirm password' : 'Show confirm password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--hl-text-muted)] hover:text-[var(--hl-text)] cursor-pointer"
+                >
+                  {showRegConfirmPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <FieldError id="reg-confirm-error" message={regErrors.confirmPassword} />
             </div>
+
+            <AuthStatusBanner notice={regNotice} />
 
             <button
               type="submit"
-              className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
+              disabled={regSubmitting}
+              className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              {regRole === 'creator' ? 'Continue to Connect Channel' : 'Create Account'}
+              {regSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  Creating account...
+                </>
+              ) : regRole === 'creator' ? (
+                'Create Account & Connect Channel'
+              ) : (
+                'Create Account'
+              )}
             </button>
           </form>
+
+          <p className="text-center text-xs text-[var(--hl-text-secondary)]">
+            Already have an account?{' '}
+            <button
+              type="button"
+              onClick={() => setAuthScreen('login')}
+              className="font-semibold text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
+            >
+              Login
+            </button>
+          </p>
         </div>
       </div>
     );
@@ -541,17 +925,17 @@ export const AuthExperience: React.FC = () => {
       <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] flex items-center justify-center p-4 relative overflow-hidden">
         <CyberBackground variant="auth" className="absolute inset-0 w-full h-full opacity-45" />
         <div className="relative z-10 w-full max-w-md hl-card p-6 sm:p-8 space-y-5 hl-animate-in">
-          <button
-            type="button"
-            onClick={() => {
-              setForgotSent(false);
-              setAuthScreen('login');
-            }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Login
-          </button>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setAuthScreen('login')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Login
+            </button>
+            <BackendStatusBadge health={backendHealth} />
+          </div>
 
           <div className="w-11 h-11 rounded-xl hl-pill-accent flex items-center justify-center">
             <KeyRound className="w-5 h-5" />
@@ -564,59 +948,54 @@ export const AuthExperience: React.FC = () => {
             </p>
           </div>
 
-          {forgotSent ? (
-            <div className="rounded-xl hl-pill-success p-4 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <CheckCircle2 className="w-4 h-4" />
-                Recovery Link Generated (Demo)
-              </div>
-              <p className="text-xs text-[var(--hl-text-secondary)]">
-                In a live deployment, a signed time-limited reset link is emailed to{' '}
-                <strong className="text-[var(--hl-text)]">{forgotEmail}</strong>.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setForgotSent(false);
-                  setAuthScreen('login');
+          <form onSubmit={handleForgotSubmit} noValidate className="space-y-4">
+            <div>
+              <label htmlFor="forgot-email" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
+                Account Email
+              </label>
+              <input
+                id="forgot-email"
+                type="email"
+                autoComplete="email"
+                disabled={forgotSubmitting}
+                value={forgotEmail}
+                onChange={(e) => {
+                  setForgotEmail(e.target.value);
+                  if (forgotError) setForgotError('');
+                  if (forgotNotice) setForgotNotice(null);
                 }}
-                className="mt-2 rounded-lg bg-blue-500 hover:bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              >
-                Return to Login
-              </button>
+                placeholder="you@example.com"
+                aria-invalid={Boolean(forgotError)}
+                aria-describedby={forgotError ? 'forgot-email-error' : undefined}
+                className="hl-input"
+              />
+              <FieldError id="forgot-email-error" message={forgotError} />
             </div>
-          ) : (
-            <form onSubmit={handleForgotSubmit} className="space-y-4">
-              <div className="hl-field">
-                <label htmlFor="forgot-email" className="block text-xs font-semibold text-[var(--hl-text-secondary)] mb-1">
-                  Account Email
-                </label>
-                <input
-                  id="forgot-email"
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="hl-input"
-                />
-                <p className="hl-error-msg">Enter a valid email address.</p>
-              </div>
-              <button
-                type="submit"
-                className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
-              >
-                Send Recovery Link
-              </button>
-            </form>
-          )}
+
+            <AuthStatusBanner notice={forgotNotice} />
+
+            <button
+              type="submit"
+              disabled={forgotSubmitting}
+              className="w-full hl-btn-primary rounded-lg py-2.5 text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {forgotSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  Sending request...
+                </>
+              ) : (
+                'Send Recovery Link'
+              )}
+            </button>
+          </form>
         </div>
       </div>
     );
   }
 
-  // --- USER-TYPE SELECTION / ONBOARDING PAGE ---
-  if (authScreen === 'role-select') {
+  // --- DEMO WORKSPACE ROLE SELECTION (Only available when live backend is disabled) ---
+  if (authScreen === 'role-select' && !liveBackendEnabled) {
     return (
       <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] flex items-center justify-center p-4 sm:p-8 relative overflow-hidden">
         <CyberBackground variant="auth" className="absolute inset-0 w-full h-full opacity-55" />
@@ -632,12 +1011,17 @@ export const AuthExperience: React.FC = () => {
             </button>
           </div>
 
+          <div className="rounded-xl border border-[var(--hl-warning-border)] bg-[var(--hl-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--hl-text-secondary)]">
+            <strong className="text-[var(--hl-warning-fg)] font-semibold">Demo Mode:</strong>{' '}
+            Live backend configuration is disabled. This opens the interactive prototype workspace with sample data.
+          </div>
+
           <div>
             <h1 className="text-2xl font-bold text-[var(--hl-text)]">
-              Choose Your HarmLock Workspace
+              Choose Your HarmLock Demo Workspace
             </h1>
             <p className="text-sm text-[var(--hl-text-secondary)] mt-1">
-              Select how you plan to use HarmLock today. You can switch experiences anytime in Settings.
+              Select how you plan to explore HarmLock today. You can switch experiences anytime in Settings.
             </p>
           </div>
 
@@ -666,16 +1050,16 @@ export const AuthExperience: React.FC = () => {
                   </li>
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                    Collect evidence & download PDF reports
+                    Collect evidence &amp; download PDF reports
                   </li>
                 </ul>
               </div>
               <button
                 type="button"
-                onClick={() => login(pendingGoogleEmail, 'normal')}
+                onClick={() => enterDemoMode('normal', demoPreviewEmail)}
                 className="w-full hl-btn-primary rounded-lg py-2.5 text-xs font-semibold cursor-pointer"
               >
-                Enter Normal User Dashboard
+                Enter Normal User Demo Dashboard
               </button>
             </div>
 
@@ -695,26 +1079,24 @@ export const AuthExperience: React.FC = () => {
                 <ul className="space-y-1.5 text-xs text-[var(--hl-text-secondary)]">
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    Secure Google OAuth 2.0 channel linking
+                    Simulated Google OAuth 2.0 channel linking
                   </li>
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    Filter comments by Severe, Moderate, Low & Neither
+                    Filter comments by Severe, Moderate, Low &amp; Neither
                   </li>
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    Review & confirm supported moderation actions
+                    Review &amp; confirm supported moderation actions
                   </li>
                 </ul>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setAuthScreen('connect-youtube');
-                }}
+                onClick={() => setAuthScreen('connect-youtube')}
                 className="w-full rounded-lg border border-[var(--hl-violet-border)] bg-[var(--hl-violet-bg)] hover:opacity-90 py-2.5 text-xs font-semibold text-[var(--hl-violet-fg)] cursor-pointer transition-colors"
               >
-                Connect YouTube Channel
+                Connect YouTube Channel (Demo)
               </button>
             </div>
           </div>
@@ -723,7 +1105,11 @@ export const AuthExperience: React.FC = () => {
     );
   }
 
-  // --- CONNECT YOUTUBE CHANNEL & CONNECTION STATUS PAGES ---
+  // --- POST-SIGNUP YOUTUBE CHANNEL LINKING (Verified backend creators OR offline demo mode) ---
+  if (liveBackendEnabled && !pendingBackendUser) {
+    return null;
+  }
+
   return (
     <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] p-4 sm:p-8 relative overflow-hidden">
       <CyberBackground variant="auth" className="absolute inset-0 w-full h-full opacity-50" />
@@ -731,19 +1117,47 @@ export const AuthExperience: React.FC = () => {
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => setAuthScreen('login')}
+            onClick={() => {
+              if (pendingBackendUser) {
+                const user = pendingBackendUser;
+                setPendingBackendUser(null);
+                completePendingRegistration(user);
+                return;
+              }
+              setAuthScreen('login');
+            }}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Login
+            {pendingBackendUser ? 'Skip & Go to Dashboard' : 'Back to Login'}
           </button>
           <BrandLogo compact />
         </div>
 
         <YouTubeOAuthWorkspace
           embeddedInAuth
-          onEnterCreatorDashboard={(accountEmail) => login(accountEmail || pendingGoogleEmail, 'creator')}
-          onSkipAsNormalUser={() => login(pendingGoogleEmail, 'normal')}
+          onEnterCreatorDashboard={(accountEmail) => {
+            if (pendingBackendUser) {
+              const user = pendingBackendUser;
+              setPendingBackendUser(null);
+              completePendingRegistration(user);
+              return;
+            }
+            if (!liveBackendEnabled) {
+              enterDemoMode('creator', accountEmail || demoPreviewEmail);
+            }
+          }}
+          onSkipAsNormalUser={() => {
+            if (pendingBackendUser) {
+              const user = pendingBackendUser;
+              setPendingBackendUser(null);
+              completePendingRegistration(user);
+              return;
+            }
+            if (!liveBackendEnabled) {
+              enterDemoMode('normal', demoPreviewEmail);
+            }
+          }}
         />
       </div>
     </div>

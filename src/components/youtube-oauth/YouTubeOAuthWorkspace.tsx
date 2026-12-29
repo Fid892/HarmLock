@@ -489,7 +489,7 @@ export const YouTubeOAuthWorkspace: React.FC<YouTubeOAuthWorkspaceProps> = ({
                 onClick={onSkipAsNormalUser}
                 className="text-xs font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
               >
-                Skip — Continue as Normal User
+                Skip — Continue to Dashboard
               </button>
             )}
           </div>
