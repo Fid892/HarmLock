@@ -62,3 +62,54 @@ export async function apiRequest<T>(
     };
   }
 }
+
+export async function downloadReportPdf(
+  reportId: number
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isLiveBackendConfigured()) {
+    return {
+      ok: false,
+      error: 'Live backend is not configured.',
+    };
+  }
+
+  try {
+    const response = await fetch(
+      `${API_CONFIG.baseUrl}/reports/${reportId}/pdf`,
+      {
+        method: 'GET',
+        credentials: 'include',
+      }
+    );
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: await response.text(),
+      };
+    }
+
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+
+    link.href = objectUrl;
+    link.download = `HarmLock_Report_${reportId}.pdf`;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    URL.revokeObjectURL(objectUrl);
+
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'PDF download failed.',
+    };
+  }
+}
