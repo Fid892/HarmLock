@@ -459,24 +459,101 @@ def update_report(
 
 # ---------------- F11: DOWNLOAD REPORT AS PDF ----------------
 
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.platypus import KeepTogether, KeepInFrame
+
+
+def _report_value(value, fallback="Not available"):
+    """Return a safe display value without inventing missing information."""
+    if value is None or str(value).strip() == "":
+        return fallback
+    return str(value)
+
+
+def _report_paragraph(value, style, fallback="Not available"):
+    safe_value = escape(_report_value(value, fallback))
+    safe_value = safe_value.replace("\n", "<br/>")
+    return Paragraph(safe_value, style)
+
+
+def _draw_report_page(canvas, document):
+    """Draw a restrained HarmLock header and footer on every PDF page."""
+    canvas.saveState()
+    page_width, page_height = A4
+
+    navy = colors.HexColor("#17264B")
+    purple = colors.HexColor("#7652C7")
+    muted = colors.HexColor("#667085")
+    line = colors.HexColor("#D9DDE8")
+
+    # Header
+    canvas.setFillColor(navy)
+    canvas.setFont("Helvetica-Bold", 19)
+    canvas.drawString(18 * mm, page_height - 17 * mm, "Harm")
+    canvas.setFillColor(purple)
+    canvas.drawString(37 * mm, page_height - 17 * mm, "Lock")
+
+    canvas.setFillColor(muted)
+    canvas.setFont("Helvetica", 7.5)
+    canvas.drawString(
+        18 * mm, page_height - 22 * mm,
+        "AI-Powered Cyberbullying Detection and Prevention System"
+    )
+    canvas.setFillColor(navy)
+    canvas.setFont("Helvetica-Oblique", 9)
+    canvas.drawRightString(
+        page_width - 18 * mm, page_height - 18 * mm,
+        "Detect. Prevent. Stay Safe."
+    )
+
+    canvas.setStrokeColor(line)
+    canvas.setLineWidth(0.7)
+    canvas.line(
+        18 * mm, page_height - 27 * mm,
+        page_width - 18 * mm, page_height - 27 * mm
+    )
+
+    # Footer
+    canvas.setStrokeColor(purple)
+    canvas.setLineWidth(0.8)
+    canvas.line(18 * mm, 16 * mm, page_width - 18 * mm, 16 * mm)
+
+    canvas.setFillColor(navy)
+    canvas.setFont("Helvetica-Bold", 8)
+    canvas.drawString(18 * mm, 10.5 * mm, "HarmLock")
+
+    canvas.setFillColor(muted)
+    canvas.setFont("Helvetica", 8)
+    canvas.drawCentredString(
+        page_width / 2, 10.5 * mm,
+        "Together for a Safer Digital India"
+    )
+    canvas.drawRightString(
+        page_width - 18 * mm, 10.5 * mm,
+        f"Page {document.page}"
+    )
+    canvas.restoreState()
+
+
 @app.get("/reports/{report_id}/pdf")
 def download_report_pdf(
     report_id: int,
     db: Session = Depends(get_db)
 ):
-
     report = db.query(Report).filter(
         Report.id == report_id
     ).first()
 
     if not report:
-        raise HTTPException(
-            status_code=404,
-            detail="Report not found"
-        )
+        raise HTTPException(status_code=404, detail="Report not found")
 
     incident = db.query(Incident).filter(
         Incident.id == report.incident_id
+    ).first()
+
+    user = db.query(User).filter(
+        User.id == report.user_id
     ).first()
 
     links = db.query(ReportEvidence).filter(
@@ -484,154 +561,404 @@ def download_report_pdf(
     ).all()
 
     evidence_records = []
-
     for link in links:
         evidence = db.query(Evidence).filter(
             Evidence.id == link.evidence_id
         ).first()
-
         if evidence:
             evidence_records.append(evidence)
 
     buffer = BytesIO()
 
+    # A4 alignment grid: 210 mm page width minus 18 mm margins on each side
+    # gives 174 mm usable width. Full-width sections use 174 mm.
+    # Paired sections use 85 mm + 4 mm gutter + 85 mm = 174 mm.
     document = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        rightMargin=20 * mm,
-        leftMargin=20 * mm,
-        topMargin=20 * mm,
-        bottomMargin=20 * mm
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=30 * mm,
+        bottomMargin=20 * mm,
+        title=f"HarmLock Cybercrime Complaint Report {report.report_number}",
+        author="HarmLock"
     )
+
+    navy = colors.HexColor("#17264B")
+    purple = colors.HexColor("#7652C7")
+    pale_purple = colors.HexColor("#F2EFFB")
+    pale_gray = colors.HexColor("#F6F7FA")
+    border = colors.HexColor("#D9DDE8")
+    text_color = colors.HexColor("#202939")
+    muted = colors.HexColor("#667085")
+    severe_red = colors.HexColor("#B42318")
+    severe_bg = colors.HexColor("#FEECEC")
 
     styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="ReportMainTitle",
+        parent=styles["Title"],
+        fontName="Helvetica-Bold",
+        fontSize=21,
+        leading=25,
+        textColor=navy,
+        alignment=TA_LEFT,
+        spaceAfter=2
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportSubtitle",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=12,
+        textColor=muted,
+        spaceAfter=7
+    ))
+    styles.add(ParagraphStyle(
+        name="SectionHeadingCustom",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11,
+        leading=14,
+        textColor=navy,
+        spaceBefore=2,
+        spaceAfter=6
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportBodyCustom",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=8.2,
+        leading=10.8,
+        textColor=text_color,
+        spaceAfter=1
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportSmallCustom",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=7.2,
+        leading=9.5,
+        textColor=muted
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportLabelCustom",
+        parent=styles["BodyText"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=10,
+        textColor=navy
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportEvidenceCustom",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=7.4,
+        leading=9.2,
+        textColor=text_color
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportCenterCustom",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=8,
+        leading=10,
+        textColor=text_color,
+        alignment=TA_CENTER
+    ))
+
+    body = styles["ReportBodyCustom"]
+    label = styles["ReportLabelCustom"]
+    evidence_style = styles["ReportEvidenceCustom"]
+
+    def cell_label(value):
+        return Paragraph(escape(str(value)), label)
+
+    def cell_value(value, fallback="Not available"):
+        return _report_paragraph(value, body, fallback)
+
+    def section(title):
+        return Paragraph(escape(title), styles["SectionHeadingCustom"])
+
+    def make_panel(rows, widths, header=None, background=colors.white):
+        table_data = []
+        if header:
+            table_data.append(
+                [Paragraph(escape(header), styles["SectionHeadingCustom"])]
+                + [""] * (len(widths) - 1)
+            )
+        table_data.extend(rows)
+        table = Table(table_data, colWidths=widths, hAlign="LEFT")
+        commands = [
+            ("BOX", (0, 0), (-1, -1), 0.6, border),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("BACKGROUND", (0, 0), (-1, -1), background),
+        ]
+        if header:
+            commands.extend([
+                ("SPAN", (0, 0), (-1, 0)),
+                ("BACKGROUND", (0, 0), (-1, 0), pale_purple),
+                ("LINEBELOW", (0, 0), (-1, 0), 0.5, border),
+            ])
+        table.setStyle(TableStyle(commands))
+        return table
+
     story = []
 
-    story.append(
-        Paragraph("HARMLOCK - CYBERCRIME REPORT", styles["Title"])
-    )
-    story.append(Spacer(1, 12))
+    # Report title and metadata
+    story.append(Paragraph("Cybercrime Complaint Report", styles["ReportMainTitle"]))
+    story.append(Paragraph(
+        "Draft report generated by HarmLock — review all details before submission.",
+        styles["ReportSubtitle"]
+    ))
 
-    story.append(
-        Paragraph(
-            f"<b>Report Number:</b> {escape(report.report_number)}",
-            styles["Normal"]
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"<b>Report Status:</b> {escape(report.status or 'Draft')}",
-            styles["Normal"]
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"<b>Created:</b> {report.created_at or 'N/A'}",
-            styles["Normal"]
-        )
-    )
-
-    story.append(Spacer(1, 12))
-
-    story.append(Paragraph("Incident Details", styles["Heading2"]))
-
-    story.append(
-        Paragraph(
-            f"<b>Incident:</b> {escape(incident.title if incident else 'N/A')}",
-            styles["Normal"]
-        )
-    )
-
-    if incident and incident.description:
-        story.append(
+    created = _report_value(report.created_at)
+    metadata = Table(
+        [[
             Paragraph(
-                f"<b>Description:</b> {escape(incident.description)}",
-                styles["Normal"]
+                f"<b>Report ID:</b> {escape(_report_value(report.report_number))}",
+                body
+            ),
+            Paragraph(
+                f"<b>Generated:</b> {escape(created)}",
+                body
+            ),
+            Paragraph(
+                f"<b>{escape(_report_value(report.status, 'Draft'))}</b>",
+                body
             )
-        )
+        ]],
+        colWidths=[56 * mm, 72 * mm, 46 * mm]
+    )
+    metadata.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), pale_gray),
+        ("BOX", (0, 0), (-1, -1), 0.6, border),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(metadata)
+    story.append(Spacer(1, 9))
 
-    story.append(Spacer(1, 12))
+    # Report and complainant information
+    report_info = [
+        [cell_label("Platform"), cell_value("YouTube (source platform)")],
+        [cell_label("Report Status"), cell_value(report.status or "Draft – Pending Review")]
+    ]
+    complainant_info = [
+        [cell_label("Email Address"), cell_value(user.email if user else None)]
+    ]
 
-    story.append(Paragraph("Report Summary", styles["Heading2"]))
-    story.append(
-        Paragraph(
-            escape(report.summary or "No summary provided."),
-            styles["Normal"]
-        )
+    info_table = Table(
+        [[
+            make_panel(report_info, [29 * mm, 56 * mm], "Report Information"),
+            "",
+            make_panel(complainant_info, [29 * mm, 56 * mm], "Complainant Information")
+        ]],
+        colWidths=[85 * mm, 4 * mm, 85 * mm]
+    )
+    info_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(info_table)
+    story.append(Spacer(1, 9))
+
+    # Incident details and summary
+    incident_title = incident.title if incident else None
+    incident_description = (
+        report.summary or
+        (incident.description if incident else None) or
+        report.remarks
     )
 
-    story.append(Spacer(1, 12))
-
-    story.append(Paragraph("User Remarks", styles["Heading2"]))
-    story.append(
-        Paragraph(
-            escape(report.remarks or "No remarks provided."),
-            styles["Normal"]
-        )
+    incident_rows = [
+        [cell_label("Incident Title"), cell_value(incident_title)],
+        [cell_label("Incident Description"), cell_value(incident_description)],
+    ]
+    incident_table = make_panel(
+        incident_rows,
+        [42 * mm, 132 * mm],
+        "Incident Details",
+        background=colors.white
     )
+    story.append(incident_table)
+    story.append(Spacer(1, 9))
 
-    story.append(Spacer(1, 12))
-
-    story.append(
-        Paragraph("Saved Digital Evidence", styles["Heading2"])
+    # AI analysis: show honest unavailable state if not stored in current schema
+    ai_rows = [
+        [cell_label("Detection Result"), cell_value(None)],
+        [cell_label("Severity Level"), cell_value(None)],
+        [cell_label("Model Used"), cell_value(None)],
+        [cell_label("Confidence Score"), cell_value(None)],
+        [cell_label("Explanation"), cell_value(
+            "AI analysis details are not stored in the current report record."
+        )],
+    ]
+    ai_table = make_panel(
+        ai_rows,
+        [38 * mm, 136 * mm],
+        "HarmLock AI Analysis",
+        background=pale_gray
     )
+    story.append(ai_table)
+    story.append(Spacer(1, 9))
+
+    # Evidence table
+    story.append(section("Cyberbullying Evidence"))
+    evidence_rows = [[
+        Paragraph("<b>#</b>", styles["ReportCenterCustom"]),
+        Paragraph("<b>Preserved Comment / Author</b>", styles["ReportCenterCustom"]),
+        Paragraph("<b>Captured At</b>", styles["ReportCenterCustom"]),
+        Paragraph("<b>Screenshot</b>", styles["ReportCenterCustom"]),
+    ]]
 
     for index, evidence in enumerate(evidence_records, start=1):
-
-        story.append(
-            Paragraph(
-                f"<b>Evidence {index}</b>",
-                styles["Heading3"]
-            )
+        comment_and_author = (
+            f"<b>{escape(_report_value(evidence.author_handle))}</b><br/>"
+            f"{escape(_report_value(evidence.comment_text))}"
         )
+        evidence_rows.append([
+            Paragraph(str(index), styles["ReportCenterCustom"]),
+            Paragraph(comment_and_author, evidence_style),
+            _report_paragraph(evidence.captured_at, evidence_style),
+            Paragraph("Not attached in saved record", evidence_style),
+        ])
 
-        details = [
-            ["Comment ID", evidence.comment_id or "N/A"],
-            ["Author", evidence.author_handle or "N/A"],
-            ["Comment", evidence.comment_text],
-            ["Video URL", evidence.video_url],
-            ["Captured At", str(evidence.captured_at)],
-            ["SHA-256", evidence.sha256_hash]
+    if not evidence_records:
+        evidence_rows.append([
+            Paragraph("—", styles["ReportCenterCustom"]),
+            Paragraph("No linked evidence records", evidence_style),
+            Paragraph("—", evidence_style),
+            Paragraph("—", evidence_style),
+        ])
+
+    evidence_table = Table(
+        evidence_rows,
+        colWidths=[10 * mm, 86 * mm, 39 * mm, 39 * mm],
+        repeatRows=1,
+        hAlign="LEFT"
+    )
+    evidence_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), pale_purple),
+        ("TEXTCOLOR", (0, 0), (-1, 0), navy),
+        ("GRID", (0, 0), (-1, -1), 0.45, border),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    story.append(evidence_table)
+    story.append(Spacer(1, 9))
+
+    # Attachments and verification
+    attachment_rows = []
+    for index, evidence in enumerate(evidence_records, start=1):
+        attachment_rows.append([
+            cell_label(f"Evidence {index} – Original URL"),
+            cell_value(evidence.video_url)
+        ])
+        attachment_rows.append([
+            cell_label(f"Evidence {index} – SHA-256"),
+            cell_value(evidence.sha256_hash)
+        ])
+
+    if not attachment_rows:
+        attachment_rows = [
+            [cell_label("Evidence Files"), cell_value(None)],
+            [cell_label("Original URL"), cell_value(None)],
+            [cell_label("SHA-256 Hash"), cell_value(None)]
         ]
 
-        table = Table(
-            [
-                [
-                    Paragraph(escape(str(row[0])), styles["Normal"]),
-                    Paragraph(escape(str(row[1])), styles["Normal"])
-                ]
-                for row in details
-            ],
-            colWidths=[35 * mm, 125 * mm]
-        )
-
-        table.setStyle(TableStyle([
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ("BACKGROUND", (0, 0), (0, -1), colors.lightgrey),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("PADDING", (0, 0), (-1, -1), 6)
-        ]))
-
-        story.append(table)
-        story.append(Spacer(1, 12))
-
-    story.append(Spacer(1, 20))
-
-    story.append(
-        Paragraph(
-            "Generated by HarmLock. This is a system-generated "
-            "incident report for review; it is not an official "
-            "finding by a law-enforcement authority.",
-            styles["Italic"]
-        )
+    # This panel sits in the LEFT half of the closing row.
+    # Its internal columns must fit inside that half (not span the full page).
+    # Narrow label/value columns allow long URLs and hashes to wrap safely.
+    attachments_panel = make_panel(
+        attachment_rows,
+        [27 * mm, 58 * mm],
+        "Attachments & Verification"
     )
 
-    document.build(story)
+    # Declaration and real signature area (left blank until supplied by user)
+    declaration_content = [
+        [Paragraph(
+            "I confirm that this report is based on the information and evidence "
+            "available in HarmLock. I understand that this is a system-generated "
+            "draft and must be reviewed before official submission.",
+            body
+        )],
+        [Spacer(1, 5)],
+        [Paragraph("<b>Name:</b> ______________________________", body)],
+        [Spacer(1, 4)],
+        [Paragraph("<b>Signature:</b> ___________________________", body)],
+        [Spacer(1, 4)],
+        [Paragraph(
+            f"<b>Date:</b> {escape(datetime.now(timezone.utc).strftime('%d %b %Y'))}",
+            body
+        )],
+    ]
+    declaration_panel = make_panel(
+        declaration_content,
+        [85 * mm],
+        "User Declaration"
+    )
+
+    closing_table = Table(
+        [[attachments_panel, "", declaration_panel]],
+        colWidths=[85 * mm, 4 * mm, 85 * mm],
+        hAlign="LEFT"
+    )
+    closing_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(closing_table)
+    story.append(Spacer(1, 8))
+    story.append(Paragraph(
+        "This document is a system-generated report for review. "
+        "It is not an official finding by a law-enforcement authority and "
+        "does not independently authenticate the submitted evidence.",
+        styles["ReportSmallCustom"]
+    ))
+
+    # Keep the complete report on a single A4 page.
+    # KeepInFrame proportionally reduces spacing/text only when required.
+    one_page_content = KeepInFrame(
+        document.width,
+        document.height,
+        story,
+        mode="shrink",
+        hAlign="LEFT",
+        vAlign="TOP"
+    )
+
+    try:
+        document.build(
+            [one_page_content],
+            onFirstPage=_draw_report_page,
+            onLaterPages=_draw_report_page
+        )
+    except Exception as exc:
+        print("PDF GENERATION ERROR:", repr(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="PDF export failed. The report draft remains saved."
+        ) from exc
 
     buffer.seek(0)
-
     filename = f"HarmLock_Report_{report.report_number}.pdf"
 
     return StreamingResponse(
