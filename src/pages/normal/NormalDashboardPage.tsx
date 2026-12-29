@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -26,6 +26,13 @@ import { EmptyState, PageHeader } from '../../components/ui/Primitives';
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import type { MonitoringMode } from '../../types/harmlock';
+import { isLiveBackendConfigured } from '../../services/apiClient';
+import {
+  getMonitoringItems,
+  updateMonitoringStatus,
+  runMonitoring,
+} from '../../services/monitoringService';
+import type { LiveMonitoringItem } from '../../services/monitoringService';
 
 function formatDisplayDate(iso: string): string {
   if (!iso) return '02 Oct 2026';
@@ -41,11 +48,11 @@ function formatDisplayDate(iso: string): string {
 export const NormalDashboardPage: React.FC = () => {
   const {
     profile,
-    monitoredIncidents,
+    monitoredIncidents: demoMonitoredIncidents,
     activeIncidentId,
     setActiveIncidentId,
     addMonitoredIncident,
-    toggleIncidentStatus,
+    toggleIncidentStatus: toggleDemoIncidentStatus,
     deleteMonitoredIncident,
     refreshMonitoringMatches,
     videos,
@@ -63,6 +70,152 @@ export const NormalDashboardPage: React.FC = () => {
   const [formError, setFormError] = useState('');
   const [incidentMenuOpen, setIncidentMenuOpen] = useState(false);
   const [videoMenuId, setVideoMenuId] = useState<string | null>(null);
+
+  const liveMode = isLiveBackendConfigured();
+  const [liveItems, setLiveItems] = useState<LiveMonitoringItem[]>([]);
+  const [monitoringLoading, setMonitoringLoading] = useState(liveMode);
+  const [monitoringError, setMonitoringError] = useState('');
+  const [monitoringBusy, setMonitoringBusy] = useState(false);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [scanning, setScanning] = useState(false);
+  const [scanMessage, setScanMessage] = useState('');
+  const [scanError, setScanError] = useState('');
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let cancelled = false;
+
+    const load = async () => {
+      setMonitoringLoading(true);
+      setMonitoringError('');
+      setLiveItems([]);
+
+      try {
+        const response = await getMonitoringItems();
+        if (cancelled) return;
+
+        if (!response.ok || !response.data) {
+          setMonitoringError('Unable to load saved searches. Check your session and connection.');
+          return;
+        }
+
+        setLiveItems(response.data.items);
+      } catch {
+        if (!cancelled) {
+          setMonitoringError('Unable to load saved searches.');
+        }
+      } finally {
+        if (!cancelled) setMonitoringLoading(false);
+      }
+    };
+
+    void load();
+    return () => { cancelled = true; };
+  }, [liveMode, reloadVersion]);
+
+  const monitoredIncidents = liveMode
+    ? liveItems.map((item) => ({
+        id: String(item.id),
+        personOrChannel: [item.personName, item.channelName]
+          .filter(Boolean).join(' / '),
+        issueOrKeyword: item.keyword ?? '',
+        monitoringMode: item.monitoringMode,
+        fromDate: item.fromDate?.slice(0, 10) ?? '',
+        status: item.status === 'active'
+          ? ('Active' as const)
+          : ('Paused' as const),
+        createdAt: item.createdAt,
+        lastCheckedAt: item.lastCheckedAt
+          ? new Date(item.lastCheckedAt).toLocaleString()
+          : 'Not checked yet',
+        matchedVideosCount: item.matchedVideosCount,
+      }))
+    : demoMonitoredIncidents;
+
+  const handleMonitoringScan = async (id: string) => {
+    const item = liveItems.find((row) => String(row.id) === id);
+
+    if (!liveMode || !item || item.status !== 'active'
+        || scanning || monitoringBusy || monitoringLoading) {
+      return;
+    }
+
+    setScanning(true);
+    setScanMessage('');
+    setScanError('');
+
+    try {
+      const response = await runMonitoring(item.id);
+
+      if (!response.ok || !response.data) {
+        setScanError(
+          'Monitoring scan failed. Check your connection, session or API quota.'
+        );
+        return;
+      }
+
+      const data = response.data;
+      const updated = data.monitoring;
+
+      setLiveItems((previous) =>
+        previous.map((row) =>
+          row.id === updated.id ? updated : row
+        )
+      );
+
+      const summary = data.classificationSummary;
+      const classification = summary
+        ? ` Classified ${summary.classifiedItems}/${summary.totalItems} retrieved comments and replies.`
+        : '';
+
+      setScanMessage(
+        `Scan ${data.scanStatus === 'partial' ? 'partially completed' : 'completed'}. ` +
+        `${updated.matchedVideosCount} videos retrieved.` +
+        classification +
+        ` ML status: ${data.mlClassificationStatus}.`
+      );
+    } catch {
+      setScanError('Unable to complete the monitoring scan.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const toggleIncidentStatus = async (id: string) => {
+    if (!liveMode) {
+      toggleDemoIncidentStatus(id);
+      return;
+    }
+
+    const item = liveItems.find((row) => String(row.id) === id);
+    if (!item || monitoringBusy || monitoringLoading || scanning) return;
+
+    setMonitoringBusy(true);
+    setMonitoringError('');
+
+    try {
+      const response = await updateMonitoringStatus(
+        item.id,
+        item.status === 'active' ? 'paused' : 'active'
+      );
+
+      if (!response.ok || !response.data) {
+        setMonitoringError('Unable to update monitoring status.');
+        return;
+      }
+
+      const updated = response.data;
+      setLiveItems((previous) =>
+        previous.map((row) =>
+          row.id === updated.id ? updated : row
+        )
+      );
+    } catch {
+      setMonitoringError('Monitoring status update failed.');
+    } finally {
+      setMonitoringBusy(false);
+    }
+  };
 
   const activeIncident =
     monitoredIncidents.find((i) => i.id === activeIncidentId) || monitoredIncidents[0];
@@ -124,11 +277,18 @@ export const NormalDashboardPage: React.FC = () => {
         actions={
           <button
             type="button"
-            onClick={refreshMonitoringMatches}
+            disabled={monitoringLoading || monitoringBusy || scanning}
+            onClick={() => {
+              if (liveMode) {
+                setReloadVersion((value) => value + 1);
+              } else {
+                refreshMonitoringMatches();
+              }
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
-            Check for Updates
+            {liveMode ? 'Refresh Saved Searches' : 'Check for Updates'}
           </button>
         }
       />
@@ -141,7 +301,11 @@ export const NormalDashboardPage: React.FC = () => {
               Monitored Incidents
             </div>
             <div className="text-xl font-bold text-[var(--hl-text)] mt-0.5 tabular-nums">
-              {monitoredIncidents.length}
+              {liveMode && monitoringLoading
+                ? 'Loading'
+                : liveMode && monitoringError
+                ? 'Unavailable'
+                : monitoredIncidents.length}
             </div>
           </div>
           <div className="w-9 h-9 rounded-xl hl-pill-accent flex items-center justify-center shrink-0">
@@ -211,6 +375,20 @@ export const NormalDashboardPage: React.FC = () => {
         </button>
       </section>
 
+      {liveMode && (
+        <section className="hl-card p-3 text-xs space-y-2">
+          <p>Automatic monitoring is not enabled yet.</p>
+          {monitoringLoading && (
+            <p role="status">Loading saved searches...</p>
+          )}
+          {monitoringError && (
+            <p role="alert" className="text-red-600">
+              {monitoringError}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Active Monitored Incident */}
       {activeIncident ? (
         <section className="hl-card p-4 sm:p-5 space-y-3">
@@ -221,7 +399,7 @@ export const NormalDashboardPage: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-muted)]">
-                  Active Monitored Incident
+                  {liveMode ? 'Saved Monitoring Search' : 'Active Monitored Incident'}
                 </div>
                 <h2 className="text-base font-bold text-[var(--hl-text)] truncate">
                   {[activeIncident.personOrChannel, activeIncident.issueOrKeyword]
@@ -252,9 +430,17 @@ export const NormalDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              <StatusBadge
-                status={activeIncident.status === 'Active' ? 'Monitoring Active' : 'Paused'}
-              />
+              {liveMode ? (
+                <span className="text-xs font-semibold">
+                  {activeIncident.status === 'Active'
+                    ? 'Saved / Active preference'
+                    : 'Paused'}
+                </span>
+              ) : (
+                <StatusBadge
+                  status={activeIncident.status === 'Active' ? 'Monitoring Active' : 'Paused'}
+                />
+              )}
 
               <div className="relative">
                 <button
@@ -269,8 +455,9 @@ export const NormalDashboardPage: React.FC = () => {
                   <div className="absolute right-0 mt-1 w-48 rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-elevated)] shadow-[var(--hl-shadow-md)] z-20 p-1">
                     <button
                       type="button"
+                      disabled={monitoringBusy || monitoringLoading || scanning}
                       onClick={() => {
-                        toggleIncidentStatus(activeIncident.id);
+                        void toggleIncidentStatus(activeIncident.id);
                         setIncidentMenuOpen(false);
                       }}
                       className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer flex items-center gap-2"
@@ -289,20 +476,70 @@ export const NormalDashboardPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      disabled={liveMode}
                       onClick={() => {
+                        if (liveMode) return;
                         deleteMonitoredIncident(activeIncident.id);
                         setIncidentMenuOpen(false);
                       }}
                       className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer flex items-center gap-2"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Remove Incident
+                      {liveMode ? 'Removal not available yet' : 'Remove Incident'}
                     </button>
                   </div>
                 )}
               </div>
             </div>
           </div>
+
+          {liveMode && (
+            <div className="pt-3 border-t border-[var(--hl-border)] space-y-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={
+                    scanning || monitoringBusy || monitoringLoading ||
+                    activeIncident.status !== 'Active'
+                  }
+                  onClick={() => {
+                    void handleMonitoringScan(activeIncident.id);
+                  }}
+                  className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {scanning ? 'Scanning...' : 'Run Monitoring Scan'}
+                </button>
+
+                <span className="text-xs text-[var(--hl-text-secondary)]">
+                  Last scan: {activeIncident.matchedVideosCount} videos
+                </span>
+              </div>
+
+              {activeIncident.status === 'Paused' && (
+                <p className="text-xs text-[var(--hl-text-secondary)]">
+                  Resume monitoring before running a scan.
+                </p>
+              )}
+
+              {scanning && (
+                <p role="status" className="text-xs">
+                  Retrieving fresh YouTube results and classifying comments...
+                </p>
+              )}
+
+              {scanMessage && (
+                <p role="status" className="text-xs text-[var(--hl-text)]">
+                  {scanMessage}
+                </p>
+              )}
+
+              {scanError && (
+                <p role="alert" className="text-xs text-red-600">
+                  {scanError}
+                </p>
+              )}
+            </div>
+          )}
 
           {monitoredIncidents.length > 1 && (
             <div className="pt-2.5 border-t border-[var(--hl-border)] flex flex-wrap items-center gap-2">
@@ -316,7 +553,12 @@ export const NormalDashboardPage: React.FC = () => {
                   <button
                     key={inc.id}
                     type="button"
-                    onClick={() => setActiveIncidentId(inc.id)}
+                    disabled={liveMode && scanning}
+                    onClick={() => {
+                      setActiveIncidentId(inc.id);
+                      setScanMessage('');
+                      setScanError('');
+                    }}
                     className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
                       selected
                         ? 'hl-pill-accent font-semibold'
@@ -332,11 +574,35 @@ export const NormalDashboardPage: React.FC = () => {
         </section>
       ) : (
         <EmptyState
-          title="No Monitored Incidents Saved"
+          title={
+            liveMode && monitoringLoading
+              ? 'Loading saved searches'
+              : liveMode && monitoringError
+              ? 'Saved searches unavailable'
+              : 'No Monitored Incidents Saved'
+          }
           description="Add a person, channel, or keyword below to start tracking public YouTube content."
         />
       )}
 
+      {liveMode ? (
+        <section className="hl-card p-4 space-y-2">
+          <h2 className="text-sm font-bold">
+            Monitor a New Person / Issue
+          </h2>
+          <p className="text-xs">
+            Run a live search and save its results for monitoring.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('search')}
+            className="hl-btn-primary rounded-lg px-4 py-2 text-xs"
+          >
+            Open Search &amp; Detect
+          </button>
+        </section>
+      ) : (
+      <>
       {/* Monitor a New Person / Issue Form */}
       <section className="hl-card p-4 sm:p-5">
         <form onSubmit={handleAddMonitor} className="space-y-3.5">
@@ -442,6 +708,9 @@ export const NormalDashboardPage: React.FC = () => {
           )}
         </form>
       </section>
+
+      </>
+      )}
 
       {/* Main Content Grid: Latest Detected Content + Recent Alerts & Quick Actions */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">

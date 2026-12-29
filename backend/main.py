@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from auth_router import router as auth_router
 from search_router import router as search_router
+from monitoring_router import router as monitoring_router
 from ml_service.inference import ModelLoadError, get_predictor
 
 
@@ -45,6 +46,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(search_router)
+app.include_router(monitoring_router)
 
 # Allow the React frontend to communicate with the backend
 app.add_middleware(

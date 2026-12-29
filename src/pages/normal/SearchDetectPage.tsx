@@ -23,6 +23,7 @@ import type { MonitoringMode, SeverityLevel } from '../../types/harmlock';
 
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import { searchYouTube } from '../../services/searchService';
+import { saveMonitoring } from '../../services/monitoringService';
 import type { LiveSearchResponse } from '../../services/searchService';
 
 
@@ -130,6 +131,63 @@ export const SearchDetectPage: React.FC = () => {
 
   const [validationError, setValidationError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [savingMonitoring, setSavingMonitoring] = useState(false);
+  const [monitoringFeedback, setMonitoringFeedback] = useState<{
+    searchId: number;
+    message: string;
+    error: boolean;
+  } | null>(null);
+
+  const canSaveMonitoring =
+    liveResponse !== null &&
+    (
+      liveResponse.result.status === 'ok' ||
+      (
+        liveResponse.result.status === 'partial' &&
+        liveResponse.result.videos.length > 0
+      )
+    );
+
+  const handleSaveMonitoring = async () => {
+    if (!liveResponse || !canSaveMonitoring || savingMonitoring || loading) {
+      return;
+    }
+
+    const searchId = liveResponse.searchId;
+    setSavingMonitoring(true);
+    setMonitoringFeedback(null);
+
+    try {
+      const response = await saveMonitoring(searchId);
+
+      if (!response.ok || !response.data) {
+        setMonitoringFeedback({
+          searchId,
+          message: getFriendlySearchError(response.error),
+          error: true,
+        });
+        return;
+      }
+
+      setMonitoringFeedback({
+        searchId,
+        message:
+          (response.data.alreadySaved
+            ? 'This search is already saved.'
+            : 'Search saved successfully.') +
+          ' Automatic monitoring is not enabled yet.',
+        error: false,
+      });
+    } catch {
+      setMonitoringFeedback({
+        searchId,
+        message: 'Unable to save monitoring. Please try again.',
+        error: true,
+      });
+    } finally {
+      setSavingMonitoring(false);
+    }
+  };
   const [simulatedError, setSimulatedError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(!liveMode);
   const [appliedFilter, setAppliedFilter] = useState({
@@ -417,14 +475,17 @@ export const SearchDetectPage: React.FC = () => {
               {(personName || channelName || keyword) && (
                 <button
                   type="button"
-                  disabled={liveMode}
+                  disabled={liveMode && (!canSaveMonitoring || savingMonitoring || loading)}
                   title={
                     liveMode
-                      ? 'Live monitoring is not yet available.'
+                      ? 'Save the current search result for monitoring'
                       : 'Save this search for monitoring'
                   }
                   onClick={() => {
-                    if (liveMode) return;
+                    if (liveMode) {
+                      void handleSaveMonitoring();
+                      return;
+                    }
 
                     addMonitoredIncident({
                       personOrChannel: personName || channelName,
@@ -436,8 +497,8 @@ export const SearchDetectPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg hl-pill-violet hover:opacity-90 px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
-                  {liveMode
-                    ? 'Live Monitoring Pending'
+                  {savingMonitoring
+                    ? 'Saving...'
                     : 'Save & Monitor'}
                 </button>
               )}
@@ -476,6 +537,21 @@ export const SearchDetectPage: React.FC = () => {
           )}
         </form>
       </section>
+
+      {liveMode &&
+        monitoringFeedback &&
+        monitoringFeedback.searchId === liveResponse?.searchId && (
+          <p
+            role={monitoringFeedback.error ? 'alert' : 'status'}
+            className={
+              monitoringFeedback.error
+                ? 'text-sm font-semibold text-red-600'
+                : 'text-sm font-semibold text-green-600'
+            }
+          >
+            {monitoringFeedback.message}
+          </p>
+        )}
 
       {/* Search Results */}
       <section className="hl-card p-5 space-y-4">
