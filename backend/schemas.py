@@ -158,15 +158,16 @@ class IncidentResponse(BaseModel):
 
 class EvidenceCreate(BaseModel):
     incident_id: int = Field(..., gt=0)
-    comment_id: str = Field(..., min_length=1, max_length=255)
+    comment_id: str | None = Field(default=None, max_length=255)
     comment_text: str = Field(..., min_length=1, max_length=10000)
-    author_handle: str = Field(..., min_length=1, max_length=255)
+    author_handle: str | None = Field(default=None, max_length=255)
     video_url: str = Field(..., min_length=1, max_length=2048)
     is_demo: bool = False
     video_id: str | None = Field(default=None, max_length=64)
     video_title: str | None = Field(default=None, max_length=500)
     channel_id: str | None = Field(default=None, max_length=128)
     channel_name: str | None = Field(default=None, max_length=255)
+    video_published_at: str | None = Field(default=None, max_length=100)
     author_name: str | None = Field(default=None, max_length=255)
     comment_url: str | None = Field(default=None, max_length=2048)
     comment_published_at: str | None = Field(default=None, max_length=100)
@@ -174,14 +175,18 @@ class EvidenceCreate(BaseModel):
     ml_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     classification: str | None = Field(default=None, max_length=255)
     explanation: str | None = Field(default=None, max_length=5000)
+    moderation_state: str | None = Field(default=None, max_length=100)
+    action_timestamp: str | None = Field(default=None, max_length=100)
+    screenshot_url: str | None = Field(default=None, max_length=2048)
+    source_metadata: dict | None = None
 
-    @field_validator("comment_id")
+    @field_validator("comment_id", "author_handle")
     @classmethod
-    def validate_comment_id(cls, value: str) -> str:
+    def normalize_optional_identifier(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Comment ID must not be empty.")
-        return cleaned
+        return cleaned or None
 
     @field_validator("comment_text")
     @classmethod
@@ -191,22 +196,14 @@ class EvidenceCreate(BaseModel):
             raise ValueError("Comment text must not be empty.")
         return value
 
-    @field_validator("author_handle")
-    @classmethod
-    def validate_author_handle(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Author handle must not be empty.")
-        return cleaned
-
     @field_validator("video_url")
     @classmethod
     def validate_video_url(cls, value: str) -> str:
         return _validate_http_url(value)
 
-    @field_validator("comment_url")
+    @field_validator("comment_url", "screenshot_url")
     @classmethod
-    def validate_comment_url(cls, value: str | None) -> str | None:
+    def validate_optional_url(cls, value: str | None) -> str | None:
         if value is None or not value.strip():
             return None
         return _validate_http_url(value)
@@ -257,6 +254,7 @@ class CollectVideoEvidenceRequest(BaseModel):
     video_title: str = Field(..., min_length=1, max_length=500)
     channel_id: str | None = Field(default=None, max_length=128)
     channel_name: str | None = Field(default=None, max_length=255)
+    video_published_at: str | None = Field(default=None, max_length=100)
     video_url: str = Field(..., min_length=1, max_length=2048)
     comments: list[DetectedCommentEvidenceInput] = Field(..., min_length=1, max_length=1000)
     include_benign: bool = False
@@ -283,6 +281,7 @@ class EvidenceResponse(BaseModel):
     video_title: str | None = None
     channel_id: str | None = None
     channel_name: str | None = None
+    video_published_at: str | None = None
     comment_id: str | None
     comment_text: str
     author_name: str | None = None
@@ -294,6 +293,10 @@ class EvidenceResponse(BaseModel):
     ml_confidence: float | None = None
     classification: str | None = None
     explanation: str | None = None
+    moderation_state: str | None = None
+    action_timestamp: str | None = None
+    screenshot_url: str | None = None
+    missing_fields: list[str] = Field(default_factory=list)
     captured_at: datetime
     sha256_hash: str
     is_demo: bool
@@ -316,6 +319,12 @@ class ReportCreate(BaseModel):
     remarks: str = Field(default="", max_length=10000)
     status: ReportStatusLiteral = "Generated"
     evidence_ids: list[int] | None = None
+    video_id: str | None = Field(default=None, max_length=64)
+    video_title: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=2048)
+    channel_name: str | None = Field(default=None, max_length=255)
+    video_published_at: str | None = Field(default=None, max_length=100)
+    owner_role: str | None = Field(default=None, max_length=50)
 
     @field_validator("title")
     @classmethod
@@ -324,6 +333,13 @@ class ReportCreate(BaseModel):
         if not cleaned:
             raise ValueError("Report title must not be empty.")
         return cleaned
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_report_video_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_http_url(value)
 
     @field_validator("evidence_ids")
     @classmethod
@@ -341,6 +357,11 @@ class ReportUpdate(BaseModel):
     remarks: str | None = Field(default=None, max_length=10000)
     status: ReportStatusLiteral | None = None
     evidence_ids: list[int] | None = None
+    video_id: str | None = Field(default=None, max_length=64)
+    video_title: str | None = Field(default=None, max_length=500)
+    video_url: str | None = Field(default=None, max_length=2048)
+    channel_name: str | None = Field(default=None, max_length=255)
+    video_published_at: str | None = Field(default=None, max_length=100)
 
     @field_validator("title")
     @classmethod
@@ -351,6 +372,13 @@ class ReportUpdate(BaseModel):
         if not cleaned:
             raise ValueError("Report title must not be empty.")
         return cleaned
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_update_video_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_http_url(value)
 
     @field_validator("evidence_ids")
     @classmethod
@@ -376,10 +404,15 @@ class ReportSummaryResponse(BaseModel):
     video_title: str | None = None
     channel_name: str | None = None
     video_url: str | None = None
+    video_published_at: str | None = None
     highest_severity: str | None = None
     severity_counts: dict[str, int] = Field(default_factory=dict)
+    owner_role: str | None = None
+    missing_fields: list[str] = Field(default_factory=list)
+    pdf_export_status: str | None = None
     created_at: datetime
     updated_at: datetime
+    generated_at: datetime | None = None
 
 
 class ReportDetailResponse(ReportSummaryResponse):

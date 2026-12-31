@@ -30,7 +30,6 @@ import {
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import type { CybercrimeReport, SeverityLevel, VideoCommentItem } from '../../types/harmlock';
-import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 
 function renderHighlightedComment(text: string, phrases?: string[]): React.ReactNode {
   if (!phrases || phrases.length === 0) return text;
@@ -83,6 +82,7 @@ export const VideosCommentsPage: React.FC = () => {
     retryAutoModeration,
     openEvidenceModalForVideo,
     generateFinalReport,
+    downloadReportAsPdf,
     navigate,
     settings,
     creatorSeverityPreset,
@@ -775,7 +775,7 @@ export const VideosCommentsPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadCybercrimeReportPdf(generatedSingleReport)}
+                  onClick={() => void downloadReportAsPdf(generatedSingleReport)}
                   className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -810,7 +810,7 @@ export const VideosCommentsPage: React.FC = () => {
                   onClick={() => {
                     const created = generateFinalReport(buildSingleReportPayload(reviewingComment));
                     setGeneratedSingleReport(created);
-                    downloadCybercrimeReportPdf(created);
+                    void downloadReportAsPdf(created);
                   }}
                   className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
                 >

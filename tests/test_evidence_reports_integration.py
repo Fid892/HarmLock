@@ -312,12 +312,138 @@ class EvidenceReportsIntegrationTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(len(detail.json()["evidence"]), 1)
         self.assertEqual(detail.json()["evidence"][0]["id"], ev["id"])
+        self.assertIsNotNone(detail.json()["generated_at"])
 
-        # Delete report — evidence stays intact
-        del_res = user.delete(f"/api/reports/{report_id}")
+        # Finalized (Generated) report cannot be edited or deleted (409 Conflict)
+        edit_final_res = user.patch(
+            f"/api/reports/{report_id}",
+            json={"summary": "Should be blocked"},
+        )
+        self.assertEqual(edit_final_res.status_code, 409)
+
+        del_final_res = user.delete(f"/api/reports/{report_id}")
+        self.assertEqual(del_final_res.status_code, 409)
+
+        # Create a second Draft report, edit via PATCH, then delete Draft — evidence stays intact
+        draft2 = user.post(
+            "/api/reports",
+            json={
+                "incident_id": incident["id"],
+                "title": "Draft To Edit And Delete",
+                "status": "Draft",
+                "evidence_ids": [ev["id"]],
+            },
+        )
+        self.assertEqual(draft2.status_code, 201)
+        draft2_id = draft2.json()["report_id"]
+
+        patch_res = user.patch(
+            f"/api/reports/{draft2_id}",
+            json={"summary": "Patched draft summary", "remarks": "Draft remark"},
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()["summary"], "Patched draft summary")
+        self.assertEqual(patch_res.json()["evidence"][0]["sha256_hash"], ev["sha256_hash"])
+
+        del_res = user.delete(f"/api/reports/{draft2_id}")
         self.assertEqual(del_res.status_code, 200)
-        self.assertEqual(user.get(f"/api/reports/{report_id}").status_code, 404)
+        self.assertEqual(user.get(f"/api/reports/{draft2_id}").status_code, 404)
         self.assertEqual(len(user.get(f"/api/evidence?incident_id={incident['id']}").json()), 1)
+
+    def test_optional_metadata_missing_fields_finalize_endpoint_and_pdf_failure(self) -> None:
+        from unittest import mock
+        import evidence_reports_router
+
+        user = _register_client("f8f11@example.com", "Meharin Test")
+        incident = self._create_incident(user, "Missing Metadata Case")
+
+        # Save evidence with optional comment_id & author_handle omitted -> no fabrication
+        ev_res = user.post(
+            "/api/evidence",
+            json={
+                "incident_id": incident["id"],
+                "comment_text": "Targeted threat without available handle",
+                "video_url": "https://www.youtube.com/watch?v=optMeta01",
+                "is_demo": False,
+            },
+        )
+        self.assertEqual(ev_res.status_code, 201, ev_res.text)
+        ev = ev_res.json()
+        self.assertIsNone(ev["comment_id"])
+        self.assertIsNone(ev["author_handle"])
+        for missing_key in ("comment_id", "author_handle", "author_name", "screenshot_url"):
+            self.assertIn(missing_key, ev["missing_fields"])
+
+        # Duplicate check still blocks identical comment_text + video_url without comment_id
+        dup_no_cid = user.post(
+            "/api/evidence",
+            json={
+                "incident_id": incident["id"],
+                "comment_text": "Targeted threat without available handle",
+                "video_url": "https://www.youtube.com/watch?v=optMeta01",
+                "is_demo": False,
+            },
+        )
+        self.assertEqual(dup_no_cid.status_code, 409)
+
+        # GET /api/evidence/{id} works and cannot be mutated (405)
+        get_ev = user.get(f"/api/evidence/{ev['id']}")
+        self.assertEqual(get_ev.status_code, 200)
+        self.assertEqual(user.put(f"/api/evidence/{ev['id']}", json={}).status_code, 405)
+
+        # Create Draft, then finalize via POST /api/reports/{id}/finalize
+        draft = user.post(
+            "/api/reports",
+            json={
+                "incident_id": incident["id"],
+                "title": "Draft For Explicit Finalize",
+                "status": "Draft",
+                "evidence_ids": [ev["id"]],
+            },
+        ).json()
+        self.assertTrue(draft["report_number"].startswith("HL-DRF-"))
+        self.assertIn("report.summary", draft["missing_fields"])
+
+        fin = user.post(f"/api/reports/{draft['report_id']}/finalize")
+        self.assertEqual(fin.status_code, 200, fin.text)
+        fin_data = fin.json()
+        self.assertEqual(fin_data["status"], "Generated")
+        self.assertTrue(fin_data["report_number"].startswith("HL-RPT-"))
+        self.assertIsNotNone(fin_data["generated_at"])
+
+        # Double finalize blocked (409)
+        self.assertEqual(
+            user.post(f"/api/reports/{draft['report_id']}/finalize").status_code,
+            409,
+        )
+
+        # Alias POST /api/reports/generate also works
+        gen_alias = user.post(
+            "/api/reports/generate",
+            json={
+                "incident_id": incident["id"],
+                "title": "Generated Via Alias",
+                "summary": "Summary provided",
+                "status": "Generated",
+                "evidence_ids": [ev["id"]],
+            },
+        )
+        self.assertEqual(gen_alias.status_code, 201, gen_alias.text)
+        alias_id = gen_alias.json()["report_id"]
+
+        # Simulated PDF error returns 500 JSON and retains saved report
+        with mock.patch.object(
+            evidence_reports_router.SimpleDocTemplate,
+            "build",
+            side_effect=RuntimeError("PDF boom"),
+        ):
+            fail_pdf = user.get(f"/api/reports/{alias_id}/pdf")
+            self.assertEqual(fail_pdf.status_code, 500)
+            self.assertIn("remains intact", fail_pdf.json()["detail"].lower())
+
+        retained = user.get(f"/api/reports/{alias_id}")
+        self.assertEqual(retained.status_code, 200)
+        self.assertEqual(retained.json()["pdf_export_status"], "Failed")
 
     def test_pdf_generation_signature_and_xml_escaping(self) -> None:
         user = _register_client("pdf@example.com", "PDF User")

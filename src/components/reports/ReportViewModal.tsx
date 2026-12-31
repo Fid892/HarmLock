@@ -4,12 +4,13 @@ import {
   Clock,
   Download,
   ExternalLink,
+  FileCheck2,
   Loader2,
+  Lock,
   ShieldCheck,
 } from 'lucide-react';
-import { downloadBackendReportPdf } from '../../services/evidenceReportService';
+import { useHarmLock } from '../../context/HarmLockContext';
 import type { CybercrimeReport } from '../../types/harmlock';
-import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 import { SeverityBadge, StatusBadge } from '../ui/Badges';
 import { ModalDialog } from '../ui/ModalDialog';
 
@@ -26,48 +27,68 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
   loading = false,
   error = null,
 }) => {
+  const { finalizeBackendReport, downloadReportAsPdf } = useHarmLock();
+  const [activeReport, setActiveReport] = useState<CybercrimeReport | null>(report);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
-  const handleDownloadPdf = async () => {
-    if (!report) return;
+  React.useEffect(() => {
+    setActiveReport(report);
     setPdfError(null);
+  }, [report]);
 
-    if (report.isLive && report.backendReportId) {
-      setDownloadingPdf(true);
-      try {
-        const res = await downloadBackendReportPdf(report.backendReportId, report.reportNumber);
-        if (!res.ok) {
-          setPdfError(res.error || 'Could not download report PDF.');
-        }
-      } finally {
-        setDownloadingPdf(false);
+  const current = activeReport || report;
+
+  const handleFinalize = async () => {
+    if (!current) return;
+    setPdfError(null);
+    setFinalizing(true);
+    try {
+      const res = await finalizeBackendReport(current);
+      if (res.ok && res.report) {
+        setActiveReport(res.report);
+      } else if (res.error) {
+        setPdfError(res.error);
       }
-      return;
+    } finally {
+      setFinalizing(false);
     }
+  };
 
-    downloadCybercrimeReportPdf(report);
+  const handleDownloadPdf = async () => {
+    if (!current) return;
+    setPdfError(null);
+    setDownloadingPdf(true);
+    try {
+      const res = await downloadReportAsPdf(current);
+      if (!res.ok) {
+        setPdfError(res.error || 'Could not download report PDF. Saved report remains intact.');
+      }
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   return (
     <ModalDialog
-      open={Boolean(report) || loading || Boolean(error)}
+      open={Boolean(current) || loading || Boolean(error)}
       onClose={() => {
         setPdfError(null);
         onClose();
       }}
       wide
-      title={report ? `${report.reportNumber} — ${report.title}` : 'Report Details'}
+      title={current ? `${current.reportNumber} — ${current.title}` : 'Report Details'}
       subtitle={
-        report
-          ? `${report.status === 'Generated' ? 'Generated' : 'Last updated'} on ${
-              report.generatedAt || report.lastEditedAt
+        current
+          ? `${current.status === 'Generated' ? 'Generated' : 'Last updated'} on ${
+              current.generatedAt || current.lastEditedAt
             }`
           : undefined
       }
       footer={
-        report && (
-          <>
+        current && (
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
@@ -78,25 +99,42 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
             >
               Close
             </button>
-            <button
-              type="button"
-              disabled={downloadingPdf || loading}
-              onClick={() => void handleDownloadPdf()}
-              className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65 disabled:cursor-not-allowed"
-            >
-              {downloadingPdf ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Downloading…
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5" />
-                  Download PDF
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              {current.status === 'Draft' && (
+                <button
+                  type="button"
+                  disabled={finalizing || loading}
+                  onClick={() => void handleFinalize()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer disabled:opacity-65"
+                >
+                  {finalizing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileCheck2 className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  Finalize Report
+                </button>
               )}
-            </button>
-          </>
+              <button
+                type="button"
+                disabled={downloadingPdf || loading}
+                onClick={() => void handleDownloadPdf()}
+                className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65 disabled:cursor-not-allowed"
+              >
+                {downloadingPdf ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Downloading…
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    Download PDF
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         )
       }
     >
@@ -117,7 +155,7 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
         </div>
       )}
 
-      {!loading && !error && report && (
+      {!loading && !error && current && (
         <div className="space-y-4 text-xs">
           {pdfError && (
             <div
@@ -130,58 +168,76 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={report.status} />
-            {(!report.isLive || report.hasMlSeverity) && (
-              <SeverityBadge severity={report.highestSeverity} />
+            <StatusBadge status={current.status} />
+            {(!current.isLive || current.hasMlSeverity) && (
+              <SeverityBadge severity={current.highestSeverity} />
             )}
-            {report.isLive && (
+            {current.isLive && (
               <span className="inline-flex items-center gap-1 rounded-full hl-pill-success px-2.5 py-0.5 text-[11px] font-semibold">
                 <ShieldCheck className="w-3 h-3" />
                 Live Backend Record
               </span>
             )}
-            {report.severityCounts && Object.keys(report.severityCounts).length > 0 && (
+            {current.status === 'Generated' && current.isLive && (
+              <span className="inline-flex items-center gap-1 rounded-full hl-pill-accent px-2.5 py-0.5 text-[11px] font-semibold">
+                <Lock className="w-3 h-3" />
+                Finalized &amp; Locked
+              </span>
+            )}
+            {current.severityCounts && Object.keys(current.severityCounts).length > 0 && (
               <span className="text-[11px] text-[var(--hl-text-secondary)] tabular-nums">
                 {(['Severe', 'Moderate', 'Low', 'Neither'] as const)
-                  .filter((lbl) => (report.severityCounts?.[lbl] || 0) > 0)
-                  .map((lbl) => `${lbl}: ${report.severityCounts?.[lbl]}`)
+                  .filter((lbl) => (current.severityCounts?.[lbl] || 0) > 0)
+                  .map((lbl) => `${lbl}: ${current.severityCounts?.[lbl]}`)
                   .join(' • ')}
               </span>
             )}
           </div>
 
+          {current.missingFields && current.missingFields.length > 0 && (
+            <div className="rounded-xl hl-pill-warning p-3 space-y-1">
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Missing Source Information (Not Fabricated)
+              </div>
+              <div className="text-[11px] break-words">
+                {current.missingFields.join(', ')}
+              </div>
+            </div>
+          )}
+
           <div className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-4 space-y-1.5">
             <div>
               <span className="text-[var(--hl-text-secondary)]">Related Video:</span>{' '}
-              <strong className="text-[var(--hl-text)]">{report.videoTitle}</strong>
+              <strong className="text-[var(--hl-text)]">{current.videoTitle}</strong>
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {report.backendVideoId && (
+              {current.backendVideoId && (
                 <span>
                   <span className="text-[var(--hl-text-secondary)]">Video ID:</span>{' '}
                   <span className="font-mono-code text-[var(--hl-text)]">
-                    {report.backendVideoId}
+                    {current.backendVideoId}
                   </span>
                 </span>
               )}
               <span>
                 <span className="text-[var(--hl-text-secondary)]">Channel:</span>{' '}
-                <span className="text-[var(--hl-text)]">{report.channelName}</span>
+                <span className="text-[var(--hl-text)]">{current.channelName}</span>
               </span>
               <span>•</span>
               <span>
                 <span className="text-[var(--hl-text-secondary)]">Recorded:</span>{' '}
-                <span className="text-[var(--hl-text)]">{report.videoPublishedAt}</span>
+                <span className="text-[var(--hl-text)]">{current.videoPublishedAt}</span>
               </span>
             </div>
-            {report.videoUrl && (
+            {current.videoUrl && (
               <a
-                href={report.videoUrl}
+                href={current.videoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[var(--hl-accent-fg)] hover:underline break-all"
               >
-                {report.videoUrl}
+                {current.videoUrl}
                 <ExternalLink className="w-3 h-3 shrink-0" />
               </a>
             )}
@@ -192,31 +248,31 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
               Incident Summary
             </h3>
             <p className="text-[var(--hl-text)] leading-relaxed">
-              {report.incidentSummary || 'No summary provided.'}
+              {current.incidentSummary || 'No summary provided.'}
             </p>
           </div>
 
-          {report.userRemarks && (
+          {current.userRemarks && (
             <div>
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] mb-1">
                 User Remarks
               </h3>
-              <p className="text-[var(--hl-text)] leading-relaxed">{report.userRemarks}</p>
+              <p className="text-[var(--hl-text)] leading-relaxed">{current.userRemarks}</p>
             </div>
           )}
 
           <div className="space-y-2.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--hl-text-secondary)] flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-[var(--hl-accent-fg)]" />
-              Evidence Timeline — Chronological ({report.selectedComments.length})
+              Evidence Timeline — Chronological &amp; Immutable ({current.selectedComments.length})
             </h3>
-            {report.selectedComments.length === 0 ? (
+            {current.selectedComments.length === 0 ? (
               <p className="text-xs text-[var(--hl-text-muted)]">
                 No evidence items attached to this report yet.
               </p>
             ) : (
               <div className="space-y-2.5 border-l-2 border-[var(--hl-border-strong)] pl-3.5 ml-1.5">
-                {report.selectedComments.map((item, idx) => (
+                {current.selectedComments.map((item, idx) => (
                   <div
                     key={`${item.backendEvidenceId ?? item.commentId}`}
                     className="rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3 space-y-1.5 relative"
@@ -236,10 +292,10 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
                         {item.confidenceScore !== undefined && (
                           <span className="rounded-full hl-pill-accent px-2 py-0.5 text-[10px] font-semibold tabular-nums">
                             ML Confidence: {item.confidenceScore.toFixed(1)}%
-                            {!report.isLive ? ' (Demo)' : ''}
+                            {!current.isLive ? ' (Demo)' : ''}
                           </span>
                         )}
-                        {(!report.isLive || item.mlSeverity) && (
+                        {(!current.isLive || item.mlSeverity) && (
                           <SeverityBadge severity={item.mlSeverity || item.severity} size="sm" />
                         )}
                       </div>
@@ -270,7 +326,7 @@ export const ReportViewModal: React.FC<ReportViewModalProps> = ({
 
                     {item.classification && (
                       <p className="text-[11px] text-[var(--hl-accent-fg)]">
-                        {report.isLive ? 'Classification:' : 'AI Prediction (not verified fact):'}{' '}
+                        {current.isLive ? 'Classification:' : 'AI Prediction (not verified fact):'}{' '}
                         {item.classification}
                       </p>
                     )}

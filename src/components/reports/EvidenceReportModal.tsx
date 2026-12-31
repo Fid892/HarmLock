@@ -10,6 +10,7 @@ import {
   FileCheck2,
   FileEdit,
   Loader2,
+  PlusCircle,
   Save,
   ShieldCheck,
   Square,
@@ -18,7 +19,6 @@ import { useHarmLock } from '../../context/HarmLockContext';
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import {
   createReport,
-  downloadBackendReportPdf,
   listEvidence,
   listIncidents,
   mapBackendReportToUi,
@@ -49,6 +49,9 @@ const LiveEvidenceReportModal: React.FC = () => {
     evidenceModal,
     closeEvidenceModal,
     upsertLocalReport,
+    saveManualGenuineEvidence,
+    finalizeBackendReport,
+    downloadReportAsPdf,
     navigate,
     pushToast,
   } = useHarmLock();
@@ -60,6 +63,11 @@ const LiveEvidenceReportModal: React.FC = () => {
     liveInitialSummary,
     livePreselectedEvidenceIds,
   } = evidenceModal;
+
+  const isEditingExisting = Boolean(draftReport?.isLive && draftReport.backendReportId);
+  const isFinalizedLocked = Boolean(
+    draftReport?.isLive && draftReport.status === 'Generated'
+  );
 
   const [incidents, setIncidents] = useState<BackendIncident[]>([]);
   const [incidentsLoading, setIncidentsLoading] = useState(false);
@@ -76,6 +84,19 @@ const LiveEvidenceReportModal: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [generatedReport, setGeneratedReport] = useState<CybercrimeReport | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualVideoUrl, setManualVideoUrl] = useState('');
+  const [manualVideoTitle, setManualVideoTitle] = useState('');
+  const [manualChannelName, setManualChannelName] = useState('');
+  const [manualAuthorName, setManualAuthorName] = useState('');
+  const [manualAuthorHandle, setManualAuthorHandle] = useState('');
+  const [manualCommentId, setManualCommentId] = useState('');
+  const [manualCommentText, setManualCommentText] = useState('');
+  const [manualPublishedAt, setManualPublishedAt] = useState('');
+  const [manualSeverity, setManualSeverity] = useState<SeverityLevel>('Moderate');
+  const [manualConfidence, setManualConfidence] = useState('0.85');
 
   const loadIncidentsForModal = async (preferredId?: number | null) => {
     setIncidentsLoading(true);
@@ -105,6 +126,7 @@ const LiveEvidenceReportModal: React.FC = () => {
     if (!open) {
       setGeneratedReport(null);
       setFormError(null);
+      setShowManualForm(false);
       return;
     }
 
@@ -168,16 +190,83 @@ const LiveEvidenceReportModal: React.FC = () => {
   }, [open, selectedIncidentId, draftReport]);
 
   const toggleEvidence = (id: number) => {
+    if (isEditingExisting || isFinalizedLocked) return;
     setSelectedEvidenceIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
+  const handleManualEvidenceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!manualCommentText.trim()) {
+      setFormError('Comment text is required to save genuine evidence.');
+      return;
+    }
+    if (!manualVideoUrl.trim()) {
+      setFormError('A valid YouTube Video URL (http:// or https://) is required to save genuine evidence.');
+      return;
+    }
+    const parsedConf = Number.parseFloat(manualConfidence);
+    const mlConfidence =
+      Number.isFinite(parsedConf) && parsedConf >= 0 && parsedConf <= 1 ? parsedConf : undefined;
+
+    setManualSubmitting(true);
+    try {
+      const incidentTitle =
+        incidents.find((i) => i.id === selectedIncidentId)?.title ||
+        manualVideoTitle.trim() ||
+        'Manual Genuine Evidence Incident';
+
+      const res = await saveManualGenuineEvidence({
+        incidentId: selectedIncidentId,
+        incidentTitle,
+        payload: {
+          comment_text: manualCommentText.trim(),
+          comment_id: manualCommentId.trim() || undefined,
+          author_name: manualAuthorName.trim() || undefined,
+          author_handle: manualAuthorHandle.trim() || undefined,
+          comment_published_at: manualPublishedAt.trim() || undefined,
+          video_url: manualVideoUrl.trim(),
+          video_title: manualVideoTitle.trim() || undefined,
+          channel_name: manualChannelName.trim() || undefined,
+          ml_severity: manualSeverity,
+          ml_confidence: mlConfidence,
+          is_demo: false,
+        },
+      });
+
+      if (!res.ok || !res.evidence || !res.incidentId) {
+        setFormError(res.error || 'Could not save genuine evidence.');
+        return;
+      }
+
+      const targetIncidentId = res.incidentId;
+      await loadIncidentsForModal(targetIncidentId);
+      const evRes = await listEvidence(targetIncidentId);
+      if (evRes.ok && evRes.data) {
+        setEvidenceItems(evRes.data);
+      }
+      setSelectedEvidenceIds((prev) =>
+        prev.includes(res.evidence!.id) ? prev : [...prev, res.evidence!.id]
+      );
+      setManualCommentId('');
+      setManualCommentText('');
+      setShowManualForm(false);
+    } finally {
+      setManualSubmitting(false);
+    }
+  };
+
   const handleSubmitReport = async (targetStatus: 'Draft' | 'Generated') => {
     setFormError(null);
+    if (isFinalizedLocked) {
+      setFormError('Finalized reports are immutable and cannot be edited.');
+      return;
+    }
     if (!selectedIncidentId) {
       setFormError(
-        'No incident with collected evidence selected. Use Search & Detect → Collect Evidence on a monitored video.'
+        'No incident with collected evidence selected. Use Search & Detect → Collect Evidence or add genuine evidence manually.'
       );
       return;
     }
@@ -192,23 +281,48 @@ const LiveEvidenceReportModal: React.FC = () => {
 
     setSubmittingReport(true);
     try {
-      const isEditingExisting = Boolean(draftReport?.isLive && draftReport.backendReportId);
-      const res = isEditingExisting
-        ? await updateReport(draftReport!.backendReportId!, {
-            title: title.trim(),
-            summary: summary.trim(),
-            remarks: remarks.trim(),
-            status: targetStatus,
-            evidence_ids: selectedEvidenceIds,
-          })
-        : await createReport({
-            incident_id: selectedIncidentId,
-            title: title.trim(),
-            summary: summary.trim(),
-            remarks: remarks.trim(),
-            status: targetStatus,
-            evidence_ids: selectedEvidenceIds,
+      if (isEditingExisting && draftReport?.backendReportId) {
+        const patchRes = await updateReport(draftReport.backendReportId, {
+          title: title.trim(),
+          summary: summary.trim(),
+          remarks: remarks.trim(),
+        });
+
+        if (!patchRes.ok || !patchRes.data) {
+          setFormError(patchRes.error || 'Could not update draft report.');
+          return;
+        }
+
+        const updatedUi = mapBackendReportToUi(patchRes.data);
+        upsertLocalReport(updatedUi);
+
+        if (targetStatus === 'Draft') {
+          pushToast({
+            variant: 'success',
+            title: 'Draft updated',
+            description: `"${updatedUi.title}" saved securely to the backend.`,
           });
+          closeEvidenceModal();
+          return;
+        }
+
+        const finRes = await finalizeBackendReport(updatedUi);
+        if (!finRes.ok || !finRes.report) {
+          setFormError(finRes.error || 'Draft was saved, but finalization failed.');
+          return;
+        }
+        setGeneratedReport(finRes.report);
+        return;
+      }
+
+      const res = await createReport({
+        incident_id: selectedIncidentId,
+        title: title.trim(),
+        summary: summary.trim(),
+        remarks: remarks.trim(),
+        status: targetStatus,
+        evidence_ids: selectedEvidenceIds,
+      });
 
       if (!res.ok || !res.data) {
         setFormError(res.error || 'Could not save report to backend.');
@@ -221,7 +335,7 @@ const LiveEvidenceReportModal: React.FC = () => {
       if (targetStatus === 'Draft') {
         pushToast({
           variant: 'success',
-          title: isEditingExisting ? 'Draft updated' : 'Saved as Draft',
+          title: 'Saved as Draft',
           description: `"${mapped.title}" saved securely to the backend.`,
         });
         closeEvidenceModal();
@@ -239,14 +353,11 @@ const LiveEvidenceReportModal: React.FC = () => {
   };
 
   const handleDownloadGeneratedPdf = async () => {
-    if (!generatedReport?.backendReportId) return;
+    if (!generatedReport) return;
     setDownloadingPdf(true);
     setFormError(null);
     try {
-      const res = await downloadBackendReportPdf(
-        generatedReport.backendReportId,
-        generatedReport.reportNumber
-      );
+      const res = await downloadReportAsPdf(generatedReport);
       if (!res.ok) {
         setFormError(res.error || 'Could not download report PDF.');
       }
@@ -301,6 +412,16 @@ const LiveEvidenceReportModal: React.FC = () => {
               )}
             </button>
           </>
+        ) : isFinalizedLocked ? (
+          <div className="w-full flex items-center justify-end">
+            <button
+              type="button"
+              onClick={closeEvidenceModal}
+              className="rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
         ) : (
           <div className="w-full flex flex-wrap items-center justify-end gap-2">
             <button
@@ -318,7 +439,7 @@ const LiveEvidenceReportModal: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed"
             >
               <Save className="w-3.5 h-3.5 text-amber-400" />
-              Save Draft
+              {isEditingExisting ? 'Update Draft' : 'Save Draft'}
             </button>
             <button
               type="button"
@@ -331,7 +452,7 @@ const LiveEvidenceReportModal: React.FC = () => {
               ) : (
                 <FileCheck2 className="w-3.5 h-3.5" />
               )}
-              Generate Report
+              {isEditingExisting ? 'Finalize Report' : 'Generate Report'}
             </button>
           </div>
         )
@@ -382,6 +503,13 @@ const LiveEvidenceReportModal: React.FC = () => {
                 {generatedReport.selectedComments.length}
               </strong>
             </div>
+            {generatedReport.missingFields && generatedReport.missingFields.length > 0 && (
+              <div className="rounded-lg hl-pill-warning px-3 py-2 text-[11px]">
+                <strong>Missing Source Fields Notice:</strong>{' '}
+                {generatedReport.missingFields.join(', ')}. Unsupplied metadata was preserved as
+                missing without fabrication.
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -484,26 +612,159 @@ const LiveEvidenceReportModal: React.FC = () => {
                   Evidence Timeline ({selectedEvidenceIds.length} of {evidenceItems.length}{' '}
                   selected)
                 </h3>
-                {evidenceItems.length > 0 && (
-                  <div className="flex items-center gap-2 text-xs">
+                <div className="flex items-center gap-2 text-xs">
+                  {!isEditingExisting && !isFinalizedLocked && (
                     <button
                       type="button"
-                      onClick={() => setSelectedEvidenceIds(evidenceItems.map((e) => e.id))}
-                      className="text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
+                      onClick={() => setShowManualForm((cur) => !cur)}
+                      className="inline-flex items-center gap-1 text-emerald-400 hover:underline cursor-pointer"
                     >
-                      Select All
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      {showManualForm ? 'Hide Manual Entry' : 'Add Genuine Evidence'}
                     </button>
-                    <span className="text-[var(--hl-text-muted)]">•</span>
+                  )}
+                  {!isEditingExisting && !isFinalizedLocked && evidenceItems.length > 0 && (
+                    <>
+                      <span className="text-[var(--hl-text-muted)]">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEvidenceIds(evidenceItems.map((e) => e.id))}
+                        className="text-[var(--hl-accent-fg)] hover:underline cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <span className="text-[var(--hl-text-muted)]">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEvidenceIds([])}
+                        className="text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {isEditingExisting && !isFinalizedLocked && (
+                <div className="rounded-lg border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] px-3 py-2 text-[11px] text-[var(--hl-text-secondary)]">
+                  Attached evidence records are locked as an immutable snapshot for existing drafts.
+                  You can update the report title, incident summary, and remarks below.
+                </div>
+              )}
+
+              {showManualForm && !isEditingExisting && !isFinalizedLocked && (
+                <form
+                  onSubmit={(e) => void handleManualEvidenceSubmit(e)}
+                  className="rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-muted)] p-3.5 space-y-2.5 text-xs"
+                >
+                  <div className="font-semibold text-[var(--hl-text)]">
+                    Save Genuine Comment Evidence (POST /api/evidence)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="url"
+                      value={manualVideoUrl}
+                      onChange={(e) => setManualVideoUrl(e.target.value)}
+                      placeholder="YouTube Video URL (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualVideoTitle}
+                      onChange={(e) => setManualVideoTitle(e.target.value)}
+                      placeholder="Video Title (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualChannelName}
+                      onChange={(e) => setManualChannelName(e.target.value)}
+                      placeholder="Channel Name (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualAuthorName}
+                      onChange={(e) => setManualAuthorName(e.target.value)}
+                      placeholder="Comment Author Name (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualAuthorHandle}
+                      onChange={(e) => setManualAuthorHandle(e.target.value)}
+                      placeholder="Author Handle @... (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualCommentId}
+                      onChange={(e) => setManualCommentId(e.target.value)}
+                      placeholder="YouTube Comment ID (optional)"
+                      className="hl-input"
+                    />
+                    <input
+                      type="text"
+                      value={manualPublishedAt}
+                      onChange={(e) => setManualPublishedAt(e.target.value)}
+                      placeholder="Published timestamp ISO (optional)"
+                      className="hl-input"
+                    />
+                    <div className="flex gap-2">
+                      <select
+                        value={manualSeverity}
+                        onChange={(e) => setManualSeverity(e.target.value as SeverityLevel)}
+                        className="hl-select"
+                      >
+                        <option value="Severe">Severe</option>
+                        <option value="Moderate">Moderate</option>
+                        <option value="Low">Low</option>
+                        <option value="Neither">Neither</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="1"
+                        value={manualConfidence}
+                        onChange={(e) => setManualConfidence(e.target.value)}
+                        placeholder="Confidence 0-1"
+                        className="hl-input w-28"
+                      />
+                    </div>
+                  </div>
+                  <textarea
+                    rows={2}
+                    required
+                    value={manualCommentText}
+                    onChange={(e) => setManualCommentText(e.target.value)}
+                    placeholder="Exact abusive comment text..."
+                    className="hl-textarea"
+                  />
+                  <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setSelectedEvidenceIds([])}
-                      className="text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+                      onClick={() => setShowManualForm(false)}
+                      className="rounded-lg border border-[var(--hl-border-strong)] px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
                     >
-                      Clear
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={manualSubmitting}
+                      className="hl-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-65"
+                    >
+                      {manualSubmitting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      Save Genuine Evidence
                     </button>
                   </div>
-                )}
-              </div>
+                </form>
+              )}
 
               {evidenceLoading ? (
                 <div className="py-4 flex items-center gap-2 text-xs text-[var(--hl-text-secondary)]">
@@ -579,6 +840,11 @@ const LiveEvidenceReportModal: React.FC = () => {
                             <div className="text-[10px] font-mono-code text-[var(--hl-text-secondary)] truncate">
                               SHA-256: {item.sha256_hash}
                             </div>
+                            {item.missing_fields && item.missing_fields.length > 0 && (
+                              <div className="text-[10px] text-amber-400">
+                                Missing fields: {item.missing_fields.join(', ')}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>

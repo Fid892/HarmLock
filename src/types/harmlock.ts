@@ -140,6 +140,8 @@ export interface ReportEvidenceComment {
   confidenceScore?: number;
   explanation?: string;
   sha256Hash?: string;
+  screenshotUrl?: string;
+  missingFields?: string[];
   isDemo?: boolean;
   moderationState?: string;
   actionTimestamp?: string;
@@ -170,6 +172,8 @@ export interface CybercrimeReport {
   lastEditedAt: string;
   generatedAt?: string;
   ownerRole: UserRole;
+  missingFields?: string[];
+  pdfExportStatus?: string;
 }
 
 export type YouTubeConnectionState =

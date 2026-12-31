@@ -36,8 +36,12 @@ BACKEND_DIR = SCRIPT_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from ml_service.model import LABEL_NAMES, LABEL_TO_ID, load_checkpoint  # noqa: E402
-from ml_service.text_normalizer import clean_text_detailed  # noqa: E402
+if __package__:
+    from .model import LABEL_NAMES, LABEL_TO_ID, load_checkpoint  # noqa: E402
+    from .text_normalizer import clean_text_detailed  # noqa: E402
+else:
+    from ml_service.model import LABEL_NAMES, LABEL_TO_ID, load_checkpoint  # noqa: E402
+    from ml_service.text_normalizer import clean_text_detailed  # noqa: E402
 
 NUM_LABELS = len(LABEL_NAMES)
 ML_SCRIPT_RE = re.compile(r"[\u0D00-\u0D7F]")

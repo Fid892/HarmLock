@@ -48,7 +48,10 @@ def _ensure_youtube_modules_importable() -> None:
 
 _ensure_youtube_modules_importable()
 
-from ml_service.inference import LABEL_NAMES, ModelLoadError, get_predictor  # noqa: E402
+if __package__:
+    from .ml_service.inference import LABEL_NAMES, ModelLoadError, get_predictor  # noqa: E402
+else:
+    from ml_service.inference import LABEL_NAMES, ModelLoadError, get_predictor  # noqa: E402
 from youtube_detection_pipeline import (  # noqa: E402
     DEFAULT_MAX_COMMENTS_PER_VIDEO,
     DEFAULT_MAX_ESTIMATED_QUOTA_UNITS,

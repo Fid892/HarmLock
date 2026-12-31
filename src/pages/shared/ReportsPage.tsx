@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   Edit3,
   Eye,
+  FileCheck2,
   FilePlus2,
   Loader2,
   MoreVertical,
@@ -22,12 +23,10 @@ import {
 import { useHarmLock } from '../../context/HarmLockContext';
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import {
-  downloadBackendReportPdf,
   getReport,
   mapBackendReportToUi,
 } from '../../services/evidenceReportService';
 import type { CybercrimeReport } from '../../types/harmlock';
-import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 
 export const ReportsPage: React.FC = () => {
   const {
@@ -42,10 +41,18 @@ export const ReportsPage: React.FC = () => {
     videos,
     deleteReport,
     deleteBackendReport,
+    finalizeBackendReport,
+    downloadReportAsPdf,
     pushToast,
   } = useHarmLock();
 
   const isLive = isLiveBackendConfigured();
+
+  useEffect(() => {
+    if (isLive) {
+      void refreshReports();
+    }
+  }, [isLive, refreshReports]);
 
   const [draftQuery, setDraftQuery] = useState('');
   const [generatedQuery, setGeneratedQuery] = useState('');
@@ -117,23 +124,16 @@ export const ReportsPage: React.FC = () => {
   };
 
   const handleDownloadPdf = async (report: CybercrimeReport) => {
-    if (report.isLive && report.backendReportId) {
-      setDownloadingId(report.id);
-      try {
-        const res = await downloadBackendReportPdf(report.backendReportId, report.reportNumber);
-        if (!res.ok) {
-          pushToast({
-            variant: 'error',
-            title: 'PDF download failed',
-            description: res.error || 'Could not download report PDF from the backend.',
-          });
-        }
-      } finally {
-        setDownloadingId(null);
-      }
-      return;
+    setDownloadingId(report.id);
+    try {
+      await downloadReportAsPdf(report);
+    } finally {
+      setDownloadingId(null);
     }
-    downloadCybercrimeReportPdf(report);
+  };
+
+  const handleFinalize = async (report: CybercrimeReport) => {
+    await finalizeBackendReport(report);
   };
 
   const handleConfirmDelete = async () => {
@@ -330,6 +330,29 @@ export const ReportsPage: React.FC = () => {
                                     >
                                       Preview Draft
                                     </button>
+                                    {draft.isLive && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          void handleFinalize(draft);
+                                        }}
+                                        className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-emerald-400 hover:bg-[var(--hl-surface-hover)] cursor-pointer flex items-center gap-1.5"
+                                      >
+                                        <FileCheck2 className="w-3.5 h-3.5" />
+                                        Finalize Report
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        void handleDownloadPdf(draft);
+                                      }}
+                                      className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                                    >
+                                      Download Draft PDF
+                                    </button>
                                   </div>
                                 )}
                               </div>
@@ -429,42 +452,44 @@ export const ReportsPage: React.FC = () => {
                                 )}
                                 Download PDF
                               </button>
-                              <div className="relative">
-                                <button
-                                  type="button"
-                                  aria-label={`More actions for ${report.title}`}
-                                  onClick={() =>
-                                    setOpenMenuId((cur) => (cur === report.id ? null : report.id))
-                                  }
-                                  className="rounded-lg p-1.5 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
-                                >
-                                  <MoreVertical className="w-4 h-4" />
-                                </button>
-                                {openMenuId === report.id && (
-                                  <div className="absolute right-0 mt-1 w-40 rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-elevated)] shadow-[var(--hl-shadow-md)] z-20 p-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setOpenMenuId(null);
-                                        void handleEditReport(report);
-                                      }}
-                                      className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
-                                    >
-                                      Edit Report
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setOpenMenuId(null);
-                                        setDeletingReport(report);
-                                      }}
-                                      className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer"
-                                    >
-                                      Delete Report
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
+                              {!report.isLive && (
+                                <div className="relative">
+                                  <button
+                                    type="button"
+                                    aria-label={`More actions for ${report.title}`}
+                                    onClick={() =>
+                                      setOpenMenuId((cur) => (cur === report.id ? null : report.id))
+                                    }
+                                    className="rounded-lg p-1.5 text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                                  >
+                                    <MoreVertical className="w-4 h-4" />
+                                  </button>
+                                  {openMenuId === report.id && (
+                                    <div className="absolute right-0 mt-1 w-40 rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-elevated)] shadow-[var(--hl-shadow-md)] z-20 p-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          void handleEditReport(report);
+                                        }}
+                                        className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                                      >
+                                        Edit Report
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          setDeletingReport(report);
+                                        }}
+                                        className="w-full text-left rounded-lg px-3 py-1.5 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer"
+                                      >
+                                        Delete Report
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </td>
                         </tr>

@@ -6,6 +6,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -123,6 +124,7 @@ class Evidence(Base):
     video_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     channel_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     channel_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    video_published_at: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     comment_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     comment_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -137,6 +139,11 @@ class Evidence(Base):
     ml_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     classification: Mapped[str | None] = mapped_column(String(255), nullable=True)
     explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    moderation_state: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    action_timestamp: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    screenshot_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    missing_fields: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -168,11 +175,24 @@ class Report(Base):
     remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="Draft")
 
+    video_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    video_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    video_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    channel_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    video_published_at: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    highest_severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    owner_role: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    missing_fields: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    pdf_export_status: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+    generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     user: Mapped[User] = relationship(back_populates="reports")

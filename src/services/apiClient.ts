@@ -44,6 +44,26 @@ export function getEffectiveApiBaseUrl(): string {
   return configured;
 }
 
+export function parseFilenameFromDisposition(
+  disposition: string | null,
+  fallbackName: string
+): string {
+  if (!disposition) return fallbackName;
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      // fall through
+    }
+  }
+  const basicMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  if (basicMatch?.[1]) {
+    return basicMatch[1].trim();
+  }
+  return fallbackName;
+}
+
 export interface ApiResult<T> {
   ok: boolean;
   mode: 'live' | 'demo';

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   INITIAL_COMMENTS,
   INITIAL_CONNECTED_CHANNEL,
@@ -21,15 +21,21 @@ import {
 import {
   clearAlertsApi,
   collectVideoEvidence,
+  createIncident,
   deleteReportApi,
+  downloadBackendReportPdf,
+  finalizeReport,
   listAlerts,
   listIncidents,
   listReports,
   mapBackendAlertToUi,
   mapBackendReportToUi,
   markAllAlertsReadApi,
+  saveEvidence,
   updateAlertReadApi,
+  type BackendEvidence,
   type BackendIncident,
+  type SaveEvidencePayload,
 } from '../services/evidenceReportService';
 import {
   sortVideosBySeverity,
@@ -42,6 +48,7 @@ import {
   revokeYouTubeConnection,
   startYouTubeOAuthFlow,
 } from '../services/youtubeService';
+import { downloadCybercrimeReportPdf } from '../utils/pdfExport';
 import type {
   AppSettings,
   AuthScreen,
@@ -151,6 +158,14 @@ interface HarmLockContextValue {
   generateFinalReport: (report: Omit<CybercrimeReport, 'id' | 'reportNumber' | 'lastEditedAt' | 'generatedAt'> & { id?: string }) => CybercrimeReport;
   deleteReport: (id: string) => void;
   deleteBackendReport: (report: CybercrimeReport) => Promise<{ ok: boolean; error?: string }>;
+  finalizeBackendReport: (report: CybercrimeReport) => Promise<{ ok: boolean; report?: CybercrimeReport; error?: string }>;
+  saveManualGenuineEvidence: (input: {
+    incidentId?: number | null;
+    incidentTitle: string;
+    incidentDescription?: string;
+    payload: Omit<SaveEvidencePayload, 'incident_id'>;
+  }) => Promise<{ ok: boolean; evidence?: BackendEvidence; incidentId?: number; error?: string }>;
+  downloadReportAsPdf: (report: CybercrimeReport) => Promise<{ ok: boolean; error?: string }>;
 
   evidenceModal: EvidenceModalState;
   openEvidenceModalForVideo: (video?: DetectedVideo) => void;
@@ -304,6 +319,10 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [reports, setReports] = useState<CybercrimeReport[]>(() =>
     liveMode ? [] : loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
   );
+  const reportsRef = useRef<CybercrimeReport[]>(reports);
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
   const [reportsLoading, setReportsLoading] = useState(false);
   const [reportsError, setReportsError] = useState<string | null>(null);
 
@@ -940,28 +959,23 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     (input: Omit<CybercrimeReport, 'id' | 'reportNumber' | 'lastEditedAt'> & { id?: string }) => {
       const now = formatNowShort();
       if (input.id) {
-        let updated: CybercrimeReport | undefined;
-        setReports((prev) =>
-          prev.map((r) => {
-            if (r.id === input.id) {
-              updated = { ...r, ...input, status: 'Draft', lastEditedAt: now };
-              return updated;
-            }
-            return r;
-          })
-        );
-        pushToast({
-          variant: 'success',
-          title: 'Draft saved',
-          description: `"${input.title}" updated in Reports → Drafts.`,
-        });
-        return updated!;
+        const current = reportsRef.current.find((r) => r.id === input.id);
+        if (current) {
+          const updated: CybercrimeReport = { ...current, ...input, status: 'Draft', lastEditedAt: now };
+          setReports((prev) => prev.map((r) => (r.id === input.id ? updated : r)));
+          pushToast({
+            variant: 'success',
+            title: 'Draft saved',
+            description: `"${input.title}" updated in Reports → Drafts.`,
+          });
+          return updated;
+        }
       }
 
       const created: CybercrimeReport = {
         ...input,
         id: `rep-draft-${Date.now()}`,
-        reportNumber: `HL-DRF-2026-${String(reports.length + 14).padStart(3, '0')}`,
+        reportNumber: `HL-DRF-2026-${String(reportsRef.current.length + 14).padStart(3, '0')}`,
         status: 'Draft',
         lastEditedAt: now,
       };
@@ -973,51 +987,46 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return created;
     },
-    [pushToast, reports.length]
+    [pushToast]
   );
 
   const generateFinalReport = useCallback(
     (input: Omit<CybercrimeReport, 'id' | 'reportNumber' | 'lastEditedAt' | 'generatedAt'> & { id?: string }) => {
       const now = formatNowShort();
-      const reportNumber = `HL-RPT-2026-${String(reports.length + 105).padStart(3, '0')}`;
+      const reportNumber = `HL-RPT-2026-${String(reportsRef.current.length + 105).padStart(3, '0')}`;
       if (input.id) {
-        let generated: CybercrimeReport | undefined;
-        setReports((prev) =>
-          prev.map((r) => {
-            if (r.id === input.id) {
-              generated = {
-                ...r,
-                ...input,
-                reportNumber: r.status === 'Generated' ? r.reportNumber : reportNumber,
-                status: 'Generated',
-                lastEditedAt: now,
-                generatedAt: now,
-              };
-              return generated;
-            }
-            return r;
-          })
-        );
-        setNotifications((prev) => [
-          {
-            id: `notif-${Date.now()}`,
-            title: `Report ${generated?.reportNumber || reportNumber} generated`,
-            description: `"${input.title}" is ready to view or export as PDF.`,
-            category: 'report-status',
-            severity: input.highestSeverity,
-            timestamp: 'Just now',
-            read: false,
-            roleScope: 'both',
-            targetRoute: 'reports',
-          },
-          ...prev,
-        ]);
-        pushToast({
-          variant: 'success',
-          title: 'Report generated',
-          description: `"${input.title}" moved to Generated Reports.`,
-        });
-        return generated!;
+        const current = reportsRef.current.find((r) => r.id === input.id);
+        if (current) {
+          const generated: CybercrimeReport = {
+            ...current,
+            ...input,
+            reportNumber: current.status === 'Generated' ? current.reportNumber : reportNumber,
+            status: 'Generated',
+            lastEditedAt: now,
+            generatedAt: now,
+          };
+          setReports((prev) => prev.map((r) => (r.id === input.id ? generated : r)));
+          setNotifications((prev) => [
+            {
+              id: `notif-${Date.now()}`,
+              title: `Report ${generated.reportNumber} generated`,
+              description: `"${input.title}" is ready to view or export as PDF.`,
+              category: 'report-status',
+              severity: input.highestSeverity,
+              timestamp: 'Just now',
+              read: false,
+              roleScope: 'both',
+              targetRoute: 'reports',
+            },
+            ...prev,
+          ]);
+          pushToast({
+            variant: 'success',
+            title: 'Report generated',
+            description: `"${input.title}" moved to Generated Reports.`,
+          });
+          return generated;
+        }
       }
 
       const created: CybercrimeReport = {
@@ -1050,7 +1059,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return created;
     },
-    [pushToast, reports.length]
+    [pushToast]
   );
 
   const deleteReport = useCallback(
@@ -1082,12 +1091,128 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setReports((prev) => prev.filter((r) => r.id !== report.id));
       pushToast({
         variant: 'info',
-        title: 'Report deleted',
-        description: `"${report.title}" was deleted from the backend.`,
+        title: 'Draft report deleted',
+        description: `"${report.title}" was deleted; preserved evidence remains intact.`,
       });
       return { ok: true };
     },
     [deleteReport, pushToast]
+  );
+
+  const finalizeBackendReport = useCallback(
+    async (
+      report: CybercrimeReport
+    ): Promise<{ ok: boolean; report?: CybercrimeReport; error?: string }> => {
+      if (!report.backendReportId) {
+        const finalized = generateFinalReport({ ...report, status: 'Generated' });
+        return { ok: true, report: finalized };
+      }
+      const res = await finalizeReport(report.backendReportId);
+      if (!res.ok || !res.data) {
+        pushToast({
+          variant: 'error',
+          title: 'Could not finalize report',
+          description: res.error || 'Backend could not finalize the draft.',
+        });
+        return { ok: false, error: res.error };
+      }
+      const mapped = mapBackendReportToUi(res.data);
+      upsertLocalReport(mapped);
+      await refreshDashboardData();
+      pushToast({
+        variant: 'success',
+        title: 'Report finalized',
+        description: `${mapped.reportNumber} is now finalized and ready for PDF export.`,
+      });
+      return { ok: true, report: mapped };
+    },
+    [generateFinalReport, pushToast, refreshDashboardData, upsertLocalReport]
+  );
+
+  const saveManualGenuineEvidence = useCallback(
+    async (input: {
+      incidentId?: number | null;
+      incidentTitle: string;
+      incidentDescription?: string;
+      payload: Omit<SaveEvidencePayload, 'incident_id'>;
+    }): Promise<{
+      ok: boolean;
+      evidence?: BackendEvidence;
+      incidentId?: number;
+      error?: string;
+    }> => {
+      if (input.payload.is_demo) {
+        const err = 'Demo evidence cannot be saved as genuine evidence.';
+        pushToast({ variant: 'error', title: 'Demo evidence rejected', description: err });
+        return { ok: false, error: err };
+      }
+
+      let targetIncidentId = input.incidentId ?? null;
+      if (!targetIncidentId) {
+        const cleanTitle = input.incidentTitle.trim() || 'Cyberbullying Incident';
+        const incRes = await createIncident({
+          title: cleanTitle,
+          description:
+            input.incidentDescription?.trim() ||
+            `Genuine evidence collection incident for "${cleanTitle}".`,
+        });
+        if (!incRes.ok || !incRes.data) {
+          const err = incRes.error || 'Could not create incident for evidence.';
+          pushToast({ variant: 'error', title: 'Incident creation failed', description: err });
+          return { ok: false, error: err };
+        }
+        targetIncidentId = incRes.data.id;
+      }
+
+      const evRes = await saveEvidence({
+        ...input.payload,
+        incident_id: targetIncidentId,
+        is_demo: false,
+      });
+      if (!evRes.ok || !evRes.data) {
+        const err = evRes.error || 'Could not save genuine evidence.';
+        pushToast({ variant: 'error', title: 'Evidence save failed', description: err });
+        return { ok: false, error: err };
+      }
+
+      await refreshDashboardData();
+      pushToast({
+        variant: 'success',
+        title: `Genuine evidence #${evRes.data.id} saved`,
+        description: `SHA-256: ${evRes.data.sha256_hash.slice(0, 16)}…`,
+      });
+      return { ok: true, evidence: evRes.data, incidentId: targetIncidentId };
+    },
+    [pushToast, refreshDashboardData]
+  );
+
+  const downloadReportAsPdf = useCallback(
+    async (report: CybercrimeReport): Promise<{ ok: boolean; error?: string }> => {
+      if (report.isLive && report.backendReportId) {
+        const res = await downloadBackendReportPdf(
+          report.backendReportId,
+          report.reportNumber
+        );
+        if (!res.ok) {
+          pushToast({
+            variant: 'error',
+            title: 'PDF export failed — report retained',
+            description: res.error || 'Could not download report PDF from backend.',
+          });
+          return { ok: false, error: res.error };
+        }
+        pushToast({
+          variant: 'success',
+          title: 'PDF downloaded',
+          description: `HarmLock report ${report.reportNumber} exported.`,
+        });
+        return { ok: true };
+      }
+
+      downloadCybercrimeReportPdf(report);
+      return { ok: true };
+    },
+    [pushToast]
   );
 
   const beginYouTubeOAuth = useCallback(async () => {
@@ -1493,6 +1618,9 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         generateFinalReport,
         deleteReport,
         deleteBackendReport,
+        finalizeBackendReport,
+        saveManualGenuineEvidence,
+        downloadReportAsPdf,
         evidenceModal,
         openEvidenceModalForVideo,
         openEvidenceModalForIncident,

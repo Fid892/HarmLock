@@ -2,6 +2,7 @@ import {
   apiRequest,
   getEffectiveApiBaseUrl,
   isLiveBackendConfigured,
+  parseFilenameFromDisposition,
   type ApiResult,
 } from './apiClient';
 import type {
@@ -30,6 +31,7 @@ export interface BackendEvidence {
   video_title: string | null;
   channel_id: string | null;
   channel_name: string | null;
+  video_published_at: string | null;
   comment_id: string | null;
   comment_text: string;
   author_name: string | null;
@@ -41,6 +43,10 @@ export interface BackendEvidence {
   ml_confidence: number | null;
   classification: string | null;
   explanation: string | null;
+  moderation_state?: string | null;
+  action_timestamp?: string | null;
+  screenshot_url?: string | null;
+  missing_fields?: string[];
   captured_at: string;
   sha256_hash: string;
   is_demo: boolean;
@@ -60,10 +66,15 @@ export interface BackendReportSummary {
   video_title: string | null;
   channel_name: string | null;
   video_url: string | null;
+  video_published_at?: string | null;
   highest_severity: SeverityLevel | null;
   severity_counts: Record<string, number>;
+  owner_role?: string | null;
+  missing_fields?: string[];
+  pdf_export_status?: string | null;
   created_at: string;
   updated_at: string;
+  generated_at?: string | null;
 }
 
 export interface BackendReportDetail extends BackendReportSummary {
@@ -78,10 +89,25 @@ export interface CreateIncidentPayload {
 
 export interface SaveEvidencePayload {
   incident_id: number;
-  comment_id: string;
+  comment_id?: string | null;
   comment_text: string;
-  author_handle: string;
+  author_handle?: string | null;
+  author_name?: string | null;
   video_url: string;
+  video_id?: string | null;
+  video_title?: string | null;
+  channel_id?: string | null;
+  channel_name?: string | null;
+  video_published_at?: string | null;
+  comment_url?: string | null;
+  comment_published_at?: string | null;
+  ml_severity?: SeverityLevel | null;
+  ml_confidence?: number | null;
+  classification?: string | null;
+  explanation?: string | null;
+  moderation_state?: string | null;
+  action_timestamp?: string | null;
+  screenshot_url?: string | null;
   is_demo?: boolean;
 }
 
@@ -130,6 +156,12 @@ export interface CreateReportPayload {
   remarks?: string;
   status: BackendReportStatus;
   evidence_ids?: number[];
+  video_id?: string | null;
+  video_title?: string | null;
+  video_url?: string | null;
+  channel_name?: string | null;
+  video_published_at?: string | null;
+  owner_role?: string | null;
 }
 
 export interface UpdateReportPayload {
@@ -138,6 +170,11 @@ export interface UpdateReportPayload {
   remarks?: string;
   status?: BackendReportStatus;
   evidence_ids?: number[];
+  video_id?: string | null;
+  video_title?: string | null;
+  video_url?: string | null;
+  channel_name?: string | null;
+  video_published_at?: string | null;
 }
 
 function formatBackendTimestamp(iso: string): string {
@@ -161,8 +198,8 @@ export function mapBackendEvidenceToUi(item: BackendEvidence): ReportEvidenceCom
     channelId: item.channel_id || undefined,
     channelName: item.channel_name || undefined,
     commentId: item.comment_id || `EV-${item.id}`,
-    authorName: item.author_name || item.author_handle || 'Unknown Author',
-    authorHandle: item.author_handle || item.author_name || 'N/A',
+    authorName: item.author_name || item.author_handle || 'Not available',
+    authorHandle: item.author_handle || item.author_name || 'Not available',
     commentText: item.comment_text,
     publishedAt: item.comment_published_at || formatBackendTimestamp(item.captured_at),
     commentPublishedAt: item.comment_published_at || undefined,
@@ -178,6 +215,10 @@ export function mapBackendEvidenceToUi(item: BackendEvidence): ReportEvidenceCom
     mlConfidence: item.ml_confidence ?? undefined,
     explanation: item.explanation || undefined,
     sha256Hash: item.sha256_hash,
+    screenshotUrl: item.screenshot_url || undefined,
+    missingFields: item.missing_fields || [],
+    moderationState: item.moderation_state || undefined,
+    actionTimestamp: item.action_timestamp || undefined,
     isDemo: item.is_demo,
   };
 }
@@ -196,6 +237,7 @@ export function mapBackendReportToUi(
     backendVideoId: report.video_id || undefined,
     backendChannelName: report.channel_name || undefined,
     severityCounts: report.severity_counts || undefined,
+    hasMlSeverity: Boolean(report.highest_severity),
     isLive: true,
     reportNumber: report.report_number,
     title: report.title,
@@ -206,16 +248,19 @@ export function mapBackendReportToUi(
     channelName:
       report.channel_name ||
       `${report.evidence_count} evidence item${report.evidence_count === 1 ? '' : 's'}`,
-    videoPublishedAt: formatBackendTimestamp(report.created_at),
+    videoPublishedAt: report.video_published_at || formatBackendTimestamp(report.created_at),
     highestSeverity: report.highest_severity || 'Neither',
-    hasMlSeverity: Boolean(report.highest_severity),
     selectedComments: evidenceList,
     incidentSummary: report.summary || '',
     userRemarks: report.remarks || '',
     lastEditedAt: formatBackendTimestamp(report.updated_at),
     generatedAt:
-      report.status === 'Generated' ? formatBackendTimestamp(report.updated_at) : undefined,
-    ownerRole: 'normal',
+      report.status === 'Generated'
+        ? formatBackendTimestamp(report.generated_at || report.updated_at)
+        : undefined,
+    ownerRole: report.owner_role === 'creator' ? 'creator' : 'normal',
+    missingFields: report.missing_fields || [],
+    pdfExportStatus: report.pdf_export_status || undefined,
   };
 }
 
@@ -259,6 +304,12 @@ export async function listEvidence(incidentId?: number): Promise<ApiResult<Backe
   });
 }
 
+export async function getEvidence(evidenceId: number): Promise<ApiResult<BackendEvidence>> {
+  return apiRequest<BackendEvidence>(`/api/evidence/${evidenceId}`, {
+    method: 'GET',
+  });
+}
+
 export async function createReport(
   payload: CreateReportPayload
 ): Promise<ApiResult<BackendReportDetail>> {
@@ -288,8 +339,16 @@ export async function updateReport(
   payload: UpdateReportPayload
 ): Promise<ApiResult<BackendReportDetail>> {
   return apiRequest<BackendReportDetail>(`/api/reports/${reportId}`, {
-    method: 'PUT',
+    method: 'PATCH',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function finalizeReport(
+  reportId: number
+): Promise<ApiResult<BackendReportDetail>> {
+  return apiRequest<BackendReportDetail>(`/api/reports/${reportId}/finalize`, {
+    method: 'POST',
   });
 }
 
@@ -404,10 +463,14 @@ export async function downloadBackendReportPdf(
 
     const blob = await response.blob();
     const safeName = (reportNumber || `report-${reportId}`).replace(/[^A-Za-z0-9_-]+/g, '_');
+    const filename = parseFilenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      `HarmLock_Report_${safeName}.pdf`
+    );
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `HarmLock_Report_${safeName}.pdf`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
