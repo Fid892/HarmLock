@@ -30,7 +30,6 @@ import {
 import { VideoThumbnail } from '../../components/VideoThumbnail';
 import { useHarmLock } from '../../context/HarmLockContext';
 import type { CybercrimeReport, SeverityLevel, VideoCommentItem } from '../../types/harmlock';
-import { downloadCybercrimeReportPdf } from '../../utils/pdfExport';
 
 function renderHighlightedComment(text: string, phrases?: string[]): React.ReactNode {
   if (!phrases || phrases.length === 0) return text;
@@ -82,7 +81,11 @@ export const VideosCommentsPage: React.FC = () => {
     runAutoModerationSweep,
     retryAutoModeration,
     openEvidenceModalForVideo,
+    isLiveBackend,
+    saveEvidenceItem,
     generateFinalReport,
+    downloadReportAsPdf,
+    pushToast,
     navigate,
     settings,
     creatorSeverityPreset,
@@ -100,6 +103,7 @@ export const VideosCommentsPage: React.FC = () => {
   const [reportTitle, setReportTitle] = useState('');
   const [reportRemarks, setReportRemarks] = useState('');
   const [generatedSingleReport, setGeneratedSingleReport] = useState<CybercrimeReport | null>(null);
+  const [singleReportBusy, setSingleReportBusy] = useState(false);
   const [confirmRejectItem, setConfirmRejectItem] = useState<VideoCommentItem | null>(null);
 
   const toggleXai = (id: string) => {
@@ -140,7 +144,10 @@ export const VideosCommentsPage: React.FC = () => {
     }
   };
 
-  const buildSingleReportPayload = (cmt: VideoCommentItem) => {
+  const buildSingleReportPayload = (
+    cmt: VideoCommentItem,
+    backendEvidence?: { evidenceId: number; sha256Hash: string; capturedAt: string }
+  ) => {
     const parentVid = ownVideos.find((v) => v.id === cmt.videoId);
     const matchingHistory = moderationHistory
       .filter((h) => h.commentId === cmt.id)
@@ -155,6 +162,7 @@ export const VideosCommentsPage: React.FC = () => {
       channelName: cmt.channelName,
       videoPublishedAt: parentVid?.publishedAt || cmt.publishedAt,
       highestSeverity: cmt.severity,
+      evidenceIds: backendEvidence ? [backendEvidence.evidenceId] : undefined,
       selectedComments: [
         {
           commentId: cmt.id,
@@ -168,6 +176,11 @@ export const VideosCommentsPage: React.FC = () => {
           explanation: cmt.explanation,
           moderationState: cmt.moderationState,
           actionTimestamp: cmt.actionTimestamp,
+          backendEvidenceId: backendEvidence?.evidenceId,
+          sha256Hash: backendEvidence?.sha256Hash,
+          capturedAt: backendEvidence?.capturedAt,
+          videoUrl: cmt.videoUrl,
+          isDemo: cmt.isDemo,
           moderationHistoryNotes:
             matchingHistory.length > 0
               ? matchingHistory
@@ -178,6 +191,69 @@ export const VideosCommentsPage: React.FC = () => {
       userRemarks: reportRemarks.trim(),
       ownerRole: 'creator' as const,
     };
+  };
+
+  const handleSaveSingleReport = async (cmt: VideoCommentItem, downloadPdf: boolean) => {
+    setSingleReportBusy(true);
+    try {
+      let savedEvidenceMeta:
+        | { evidenceId: number; sha256Hash: string; capturedAt: string }
+        | undefined;
+
+      if (isLiveBackend) {
+        if (cmt.isDemo !== false) {
+          pushToast({
+            variant: 'error',
+            title: 'Demo comment cannot be saved to PostgreSQL',
+            description:
+              'Use "Add Genuine Evidence" in Reports → New Report, or connect live YouTube comments (isDemo: false).',
+          });
+          return;
+        }
+        const saved = await saveEvidenceItem({
+          incidentTitle: cmt.videoTitle,
+          incidentDescription: `Creator comment evidence from "${cmt.videoTitle}" (${cmt.channelName}).`,
+          commentId: cmt.id,
+          commentText: cmt.commentText,
+          authorName: cmt.authorName,
+          authorHandle: cmt.authorHandle,
+          commentPublishedAt: cmt.publishedAt,
+          videoId: cmt.videoId,
+          videoTitle: cmt.videoTitle,
+          channelName: cmt.channelName,
+          videoPublishedAt: ownVideos.find((v) => v.id === cmt.videoId)?.publishedAt,
+          videoUrl: cmt.videoUrl,
+          classification: cmt.classification,
+          severity: cmt.severity,
+          confidenceScore: cmt.confidenceScore,
+          explanation: cmt.explanation,
+          moderationState: cmt.moderationState,
+          actionTimestamp: cmt.actionTimestamp,
+          isDemo: false,
+        });
+        savedEvidenceMeta = {
+          evidenceId: saved.evidenceId,
+          sha256Hash: saved.sha256Hash,
+          capturedAt: saved.capturedAt,
+        };
+      }
+
+      const created = await generateFinalReport(
+        buildSingleReportPayload(cmt, savedEvidenceMeta)
+      );
+      setGeneratedSingleReport(created);
+      if (downloadPdf) {
+        await downloadReportAsPdf(created);
+      }
+    } catch (err) {
+      pushToast({
+        variant: 'error',
+        title: 'Could not generate report',
+        description: err instanceof Error ? err.message : 'Report generation failed.',
+      });
+    } finally {
+      setSingleReportBusy(false);
+    }
   };
 
   return (
@@ -775,8 +851,9 @@ export const VideosCommentsPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadCybercrimeReportPdf(generatedSingleReport)}
-                  className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                  disabled={singleReportBusy}
+                  onClick={() => void downloadReportAsPdf(generatedSingleReport)}
+                  className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Download PDF
@@ -787,8 +864,9 @@ export const VideosCommentsPage: React.FC = () => {
             <div className="w-full flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
+                disabled={singleReportBusy}
                 onClick={() => setReviewStep('review')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hl-border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer disabled:opacity-60"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Comment Review
@@ -796,26 +874,21 @@ export const VideosCommentsPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    const created = generateFinalReport(buildSingleReportPayload(reviewingComment));
-                    setGeneratedSingleReport(created);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-accent hover:opacity-90 px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                  disabled={singleReportBusy}
+                  onClick={() => void handleSaveSingleReport(reviewingComment, false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg hl-pill-accent hover:opacity-90 px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
                   <FileCheck2 className="w-3.5 h-3.5" />
-                  Save to Generated Reports
+                  {singleReportBusy ? 'Saving…' : 'Save to Generated Reports'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const created = generateFinalReport(buildSingleReportPayload(reviewingComment));
-                    setGeneratedSingleReport(created);
-                    downloadCybercrimeReportPdf(created);
-                  }}
-                  className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                  disabled={singleReportBusy}
+                  onClick={() => void handleSaveSingleReport(reviewingComment, true)}
+                  className="hl-btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Generate &amp; Download PDF
+                  {singleReportBusy ? 'Processing…' : 'Generate & Download PDF'}
                 </button>
               </div>
             </div>

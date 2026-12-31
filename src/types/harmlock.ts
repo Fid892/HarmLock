@@ -1,3 +1,4 @@
+
 export type SeverityLevel = 'Severe' | 'Moderate' | 'Low' | 'Neither';
 
 export type UserRole = 'normal' | 'creator';
@@ -39,7 +40,7 @@ export interface MonitoredIncident {
   personOrChannel: string;
   issueOrKeyword: string;
   monitoringMode: MonitoringMode;
-  fromDate: string; // YYYY-MM-DD when monitoringMode === 'from-date'
+  fromDate: string;
   status: 'Active' | 'Paused';
   createdAt: string;
   lastCheckedAt: string;
@@ -70,7 +71,7 @@ export interface VideoCommentItem {
   commentText: string;
   classification: string;
   severity: SeverityLevel;
-  confidenceScore: number; // Illustrative sample AI confidence percentage (0-100)
+  confidenceScore: number;
   explanation?: string;
   importantPhrases?: string[];
   recommendedAction?:
@@ -83,6 +84,7 @@ export interface VideoCommentItem {
   actionTimestamp?: string;
   moderationResultNote?: string;
   isOwnChannel: boolean;
+  isDemo?: boolean;
 }
 
 export interface ModerationHistoryEntry {
@@ -104,14 +106,14 @@ export interface DetectedVideo {
   channelName: string;
   channelHandle: string;
   youtubeUrl: string;
-  publishedAt: string; // e.g., "05 Oct 2026"
-  publishedRelative: string; // e.g., "2 hours ago"
-  publishedIso: string; // e.g., "2026-10-05"
+  publishedAt: string;
+  publishedRelative: string;
+  publishedIso: string;
   duration: string;
   totalComments: number;
   harmfulComments: number;
   severity: Exclude<SeverityLevel, 'Neither'>;
-  priorityRankOrder: number; // relative sample priority index within severity
+  priorityRankOrder: number;
   keywords: string[];
   persons: string[];
   incidentId?: string;
@@ -132,6 +134,40 @@ export interface ReportEvidenceComment {
   moderationState?: string;
   actionTimestamp?: string;
   moderationHistoryNotes?: string[];
+  backendEvidenceId?: number;
+  videoUrl?: string;
+  capturedAt?: string;
+  sha256Hash?: string;
+  screenshotUrl?: string;
+  missingFields?: string[];
+  isDemo?: boolean;
+}
+
+export interface SavedEvidenceRecord {
+  evidenceId: number;
+  incidentId: number;
+  userId: number;
+  commentId: string | null;
+  commentText: string;
+  authorName: string | null;
+  authorHandle: string | null;
+  commentPublishedAt: string | null;
+  videoId: string | null;
+  videoTitle: string | null;
+  channelName: string | null;
+  videoPublishedAt: string | null;
+  videoUrl: string;
+  classification: string | null;
+  severity: SeverityLevel | null;
+  confidenceScore: number | null;
+  explanation: string | null;
+  moderationState: string | null;
+  actionTimestamp: string | null;
+  screenshotUrl: string | null;
+  missingFields: string[];
+  capturedAt: string;
+  sha256Hash: string;
+  isDemo: boolean;
 }
 
 export interface CybercrimeReport {
@@ -151,6 +187,12 @@ export interface CybercrimeReport {
   lastEditedAt: string;
   generatedAt?: string;
   ownerRole: UserRole;
+  backendReportId?: number;
+  backendIncidentId?: number;
+  backendUserId?: number;
+  missingFields?: string[];
+  pdfExportStatus?: string;
+  isDemo?: boolean;
 }
 
 export type YouTubeConnectionState =

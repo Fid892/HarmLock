@@ -137,6 +137,18 @@ export function downloadCybercrimeReportPdf(report: CybercrimeReport): void {
       doc.text(expLines, margin + 8, y);
       y += expLines.length * 11 + 4;
     }
+    if (item.capturedAt || item.sha256Hash) {
+      ensureSpace(24);
+      if (item.capturedAt) {
+        doc.text(`Captured At (UTC): ${item.capturedAt}`, margin + 8, y, { maxWidth: maxWidth - 8 });
+        y += 11;
+      }
+      if (item.sha256Hash) {
+        const hashLines = doc.splitTextToSize(`SHA-256: ${item.sha256Hash}`, maxWidth - 8);
+        doc.text(hashLines, margin + 8, y);
+        y += hashLines.length * 11 + 2;
+      }
+    }
     if (item.moderationState || (item.moderationHistoryNotes && item.moderationHistoryNotes.length > 0)) {
       ensureSpace(26);
       const statusLine = `Moderation Status (Demo): ${item.moderationState || 'Recorded'}${
