@@ -51,7 +51,23 @@ const ActiveRouteView: React.FC = () => {
 };
 
 const RootRouter: React.FC = () => {
-  const { isAuthenticated } = useHarmLock();
+  const { isAuthenticated, isAuthChecking } = useHarmLock();
+
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-dvh bg-[var(--hl-bg)] text-[var(--hl-text)] flex items-center justify-center p-6">
+        <div className="hl-card px-6 py-5 flex items-center gap-3">
+          <span
+            className="w-4 h-4 rounded-full border-2 border-[var(--hl-accent-fg)] border-t-transparent animate-spin"
+            aria-hidden="true"
+          />
+          <span className="text-sm font-medium text-[var(--hl-text-secondary)]">
+            Verifying HarmLock session…
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>

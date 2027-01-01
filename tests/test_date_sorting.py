@@ -62,7 +62,7 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
     def test_default_relevance_ordering_prioritizes_strong_over_newer_weak(self) -> None:
         items = [
             _raw_video("vidDAT00001", "Education summit", "2026-12-20T10:00:00Z", "Mentions Malala"),
-            _raw_video("vidDAT00002", "Malala full speech", "2026-02-10T10:00:00Z", "Older talk"),
+            _raw_video("vidDAT00002", "Malala full speech on education", "2026-02-10T10:00:00Z", "Older talk"),
         ]
         with patch.object(ys, "_api_get_json", return_value={"items": items}):
             res = ys.search_videos(FAKE_KEY, person_name="Malala", keyword="education")
@@ -74,9 +74,9 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
 
     def test_explicit_date_ordering_puts_newer_weak_before_older_strong_and_keeps_labels(self) -> None:
         items = [
-            _raw_video("vidDAT00002", "Malala full speech", "2026-02-10T10:00:00Z", "Older talk"),
+            _raw_video("vidDAT00002", "Malala full speech on education", "2026-02-10T10:00:00Z", "Older talk"),
             _raw_video("vidDAT00001", "Education summit", "2026-12-20T10:00:00Z", "Mentions Malala"),
-            _raw_video("vidDAT00003", "Campus news", "2026-12-25T10:00:00Z", "Unrelated"),
+            _raw_video("vidDAT00003", "Campus education news", "2026-12-25T10:00:00Z", "Mentions Malala"),
         ]
         with patch.object(ys, "_api_get_json", return_value={"items": items}):
             res = ys.search_videos(
@@ -93,7 +93,7 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
         )
         # Relevance labels are preserved even when sorting by date!
         levels = {v["videoId"]: v["metadataMatch"]["matchLevel"] for v in res["videos"]}
-        self.assertEqual(levels["vidDAT00003"], "uncertain")
+        self.assertEqual(levels["vidDAT00003"], "weak")
         self.assertEqual(levels["vidDAT00001"], "weak")
         self.assertEqual(levels["vidDAT00002"], "strong")
 
@@ -184,7 +184,7 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
     def test_pipeline_preserves_date_order_during_comment_fetching_and_no_extra_quota(self) -> None:
         api_calls = []
         items = [
-            _raw_video("vidOLD00001", "Malala exact title", "2026-01-15T00:00:00Z"),
+            _raw_video("vidOLD00001", "Malala exact title on education", "2026-01-15T00:00:00Z"),
             _raw_video("vidNEW00002", "Education update", "2026-12-20T00:00:00Z", "Mentions Malala"),
         ]
 
@@ -231,7 +231,7 @@ class TestDateSortingAndSearchOrdering(unittest.TestCase):
             self.assertEqual(json.loads(buf_err.getvalue())["errorType"], "Validation error")
 
         items = [
-            _raw_video("vidOLD00001", "Malala speech", "2026-01-15T00:00:00Z"),
+            _raw_video("vidOLD00001", "Malala speech on education", "2026-01-15T00:00:00Z"),
             _raw_video("vidNEW00002", "Education panel", "2026-12-20T00:00:00Z", "Mentions Malala"),
         ]
         def fake_api(endpoint, params, api_key):

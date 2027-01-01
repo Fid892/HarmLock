@@ -58,6 +58,15 @@ export interface LiveYouTubeComment {
   classificationStatus?: 'classified' | 'unclassified';
 }
 
+export interface LiveMetadataMatch {
+  matchLevel: 'strong' | 'weak' | 'uncertain' | 'not_applicable';
+  personMatchedIn?: string[];
+  matchedPersonTerms?: string[];
+  missingPersonTerms?: string[];
+  matchedKeywordTerms?: string[];
+  disclaimer?: string;
+}
+
 export interface LiveYouTubeVideo {
   videoId: string;
   title: string;
@@ -80,6 +89,7 @@ export interface LiveYouTubeVideo {
   harmfulCommentCount?: number;
   comments: LiveYouTubeComment[];
   replies?: LiveYouTubeComment[];
+  metadataMatch?: LiveMetadataMatch;
 }
 
 export interface LiveSearchSummary {
@@ -123,6 +133,8 @@ export interface LiveSearchResult {
 }
 
 export interface LiveSearchResponse {
+  notificationStatus?: 'ok' | 'failed' | 'skipped';
+  notificationsCreated?: number;
   searchId: number;
   cacheHit: boolean;
   result: LiveSearchResult;

@@ -1175,10 +1175,20 @@ def search_videos(
             }
         selected_channel = resolution["channel"]
 
+    combined_search = bool(
+        validated["person_name"] and validated["keyword"]
+    )
+
+    candidate_limit = (
+        min(50, max(30, validated["max_results"]))
+        if combined_search
+        else validated["max_results"]
+    )
+
     params: dict[str, Any] = {
         "part": "snippet",
         "type": "video",
-        "maxResults": validated["max_results"],
+        "maxResults": candidate_limit,
         "order": validated["search_order"],
     }
     if combined_query:
@@ -1207,6 +1217,37 @@ def search_videos(
         search_order=validated["search_order"],
     )
 
+    if combined_search:
+        required_keywords = set(
+            _extract_terms(validated["keyword"])
+        )
+
+        relevant_videos = []
+
+        for video in videos:
+            metadata = video["metadataMatch"]
+
+            person_matches = bool(
+                metadata["matchedPersonTerms"]
+                and not metadata["missingPersonTerms"]
+            )
+
+            keyword_matches = (
+                bool(required_keywords)
+                and required_keywords.issubset(
+                    set(metadata["matchedKeywordTerms"])
+                )
+            )
+
+            if person_matches and keyword_matches:
+                relevant_videos.append(video)
+
+        query_meta["candidateVideosRetrieved"] = len(raw_videos)
+        query_meta["metadataMatchedVideos"] = len(relevant_videos)
+        query_meta["combinedRelevanceFilter"] = True
+
+        videos = relevant_videos[:validated["max_results"]]
+
     return {
         "status": "ok",
         "query": query_meta,
@@ -1214,5 +1255,14 @@ def search_videos(
         "channelOptions": [],
         "totalResults": len(videos),
         "videos": videos,
-        "message": "" if videos else "No matching YouTube videos found.",
+        "message": (
+            ""
+            if videos
+            else (
+                "No videos matching both inputs were found "
+                "in the retrieved YouTube metadata."
+                if combined_search
+                else "No matching YouTube videos found."
+            )
+        ),
     }

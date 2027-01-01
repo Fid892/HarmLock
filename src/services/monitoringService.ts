@@ -52,6 +52,8 @@ export function updateMonitoringStatus(
 
 
 export interface MonitoringScanResponse {
+  notificationStatus?: 'ok' | 'failed' | 'skipped';
+  notificationsCreated?: number;
   monitoring: LiveMonitoringItem;
   searchId: number;
   cacheHit: boolean;
@@ -69,5 +71,17 @@ export function runMonitoring(id: number) {
   return apiRequest<MonitoringScanResponse>(
     `/api/monitoring/${id}/run`,
     { method: 'POST' }
+  );
+}
+
+export interface DeleteMonitoringResponse {
+  success: boolean;
+  deletedId: number;
+}
+
+export function deleteMonitoring(id: number) {
+  return apiRequest<DeleteMonitoringResponse>(
+    `/api/monitoring/${id}`,
+    { method: 'DELETE' }
   );
 }

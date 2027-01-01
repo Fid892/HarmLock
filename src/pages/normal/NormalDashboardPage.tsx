@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -28,6 +28,7 @@ import { useHarmLock } from '../../context/HarmLockContext';
 import type { MonitoringMode } from '../../types/harmlock';
 import { isLiveBackendConfigured } from '../../services/apiClient';
 import {
+  deleteMonitoring,
   getMonitoringItems,
   updateMonitoringStatus,
   runMonitoring,
@@ -80,19 +81,36 @@ export const NormalDashboardPage: React.FC = () => {
   const [scanning, setScanning] = useState(false);
   const [scanMessage, setScanMessage] = useState('');
   const [scanError, setScanError] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteMessage, setDeleteMessage] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+
+  // Track active user session + latest load request to ignore stale async responses.
+  const requestEpochRef = useRef(0);
+  const userId = profile.id ?? null;
 
   useEffect(() => {
     if (!liveMode) return;
+    const epoch = requestEpochRef.current + 1;
+    requestEpochRef.current = epoch;
+
     let cancelled = false;
 
     const load = async () => {
       setMonitoringLoading(true);
       setMonitoringError('');
+      setDeleteConfirmId(null);
       setLiveItems([]);
+
+      if (userId == null) {
+        setMonitoringLoading(false);
+        return;
+      }
 
       try {
         const response = await getMonitoringItems();
-        if (cancelled) return;
+        if (cancelled || requestEpochRef.current !== epoch) return;
 
         if (!response.ok || !response.data) {
           setMonitoringError('Unable to load saved searches. Check your session and connection.');
@@ -101,17 +119,22 @@ export const NormalDashboardPage: React.FC = () => {
 
         setLiveItems(response.data.items);
       } catch {
-        if (!cancelled) {
+        if (!cancelled && requestEpochRef.current === epoch) {
           setMonitoringError('Unable to load saved searches.');
         }
       } finally {
-        if (!cancelled) setMonitoringLoading(false);
+        if (!cancelled && requestEpochRef.current === epoch) {
+          setMonitoringLoading(false);
+        }
       }
     };
 
     void load();
-    return () => { cancelled = true; };
-  }, [liveMode, reloadVersion]);
+    return () => {
+      cancelled = true;
+      requestEpochRef.current += 1;
+    };
+  }, [liveMode, reloadVersion, userId]);
 
   const monitoredIncidents = liveMode
     ? liveItems.map((item) => ({
@@ -136,16 +159,20 @@ export const NormalDashboardPage: React.FC = () => {
     const item = liveItems.find((row) => String(row.id) === id);
 
     if (!liveMode || !item || item.status !== 'active'
-        || scanning || monitoringBusy || monitoringLoading) {
+        || scanning || monitoringBusy || monitoringLoading || deleting) {
       return;
     }
 
+    const epoch = requestEpochRef.current;
     setScanning(true);
     setScanMessage('');
     setScanError('');
+    setDeleteMessage('');
+    setDeleteError('');
 
     try {
       const response = await runMonitoring(item.id);
+      if (requestEpochRef.current !== epoch) return;
 
       if (!response.ok || !response.data) {
         setScanError(
@@ -174,10 +201,64 @@ export const NormalDashboardPage: React.FC = () => {
         classification +
         ` ML status: ${data.mlClassificationStatus}.`
       );
+
+      if (data.notificationStatus === 'failed') {
+        setScanError(
+          'Scan results were saved, but notification creation failed. Review the detected comments directly.'
+        );
+      }
     } catch {
-      setScanError('Unable to complete the monitoring scan.');
+      if (requestEpochRef.current === epoch) {
+        setScanError('Unable to complete the monitoring scan.');
+      }
     } finally {
-      setScanning(false);
+      if (requestEpochRef.current === epoch) {
+        setScanning(false);
+      }
+    }
+  };
+
+  const handleDeleteMonitoring = async (id: string) => {
+    const item = liveItems.find((row) => String(row.id) === id);
+    if (!liveMode || !item || deleting || scanning || monitoringBusy || monitoringLoading) {
+      return;
+    }
+
+    const epoch = requestEpochRef.current;
+    setDeleting(true);
+    setDeleteMessage('');
+    setDeleteError('');
+    setScanMessage('');
+    setScanError('');
+
+    try {
+      const response = await deleteMonitoring(item.id);
+      if (requestEpochRef.current !== epoch) return;
+
+      if (!response.ok || !response.data?.success) {
+        setDeleteError('Unable to remove saved monitoring search. Please try again.');
+        return;
+      }
+
+      setLiveItems((previous) => {
+        const next = previous.filter((row) => row.id !== item.id);
+        if (activeIncidentId === String(item.id)) {
+          setActiveIncidentId(next[0] ? String(next[0].id) : '');
+        }
+        return next;
+      });
+      setDeleteConfirmId(null);
+      setDeleteMessage(
+        'Saved monitoring search removed. Previous search results, comments, and alerts remain intact.'
+      );
+    } catch {
+      if (requestEpochRef.current === epoch) {
+        setDeleteError('Unable to remove saved monitoring search. Please try again.');
+      }
+    } finally {
+      if (requestEpochRef.current === epoch) {
+        setDeleting(false);
+      }
     }
   };
 
@@ -188,16 +269,20 @@ export const NormalDashboardPage: React.FC = () => {
     }
 
     const item = liveItems.find((row) => String(row.id) === id);
-    if (!item || monitoringBusy || monitoringLoading || scanning) return;
+    if (!item || monitoringBusy || monitoringLoading || scanning || deleting) return;
 
+    const epoch = requestEpochRef.current;
     setMonitoringBusy(true);
     setMonitoringError('');
+    setDeleteMessage('');
+    setDeleteError('');
 
     try {
       const response = await updateMonitoringStatus(
         item.id,
         item.status === 'active' ? 'paused' : 'active'
       );
+      if (requestEpochRef.current !== epoch) return;
 
       if (!response.ok || !response.data) {
         setMonitoringError('Unable to update monitoring status.');
@@ -211,9 +296,13 @@ export const NormalDashboardPage: React.FC = () => {
         )
       );
     } catch {
-      setMonitoringError('Monitoring status update failed.');
+      if (requestEpochRef.current === epoch) {
+        setMonitoringError('Monitoring status update failed.');
+      }
     } finally {
-      setMonitoringBusy(false);
+      if (requestEpochRef.current === epoch) {
+        setMonitoringBusy(false);
+      }
     }
   };
 
@@ -277,7 +366,7 @@ export const NormalDashboardPage: React.FC = () => {
         actions={
           <button
             type="button"
-            disabled={monitoringLoading || monitoringBusy || scanning}
+            disabled={monitoringLoading || monitoringBusy || scanning || deleting}
             onClick={() => {
               if (liveMode) {
                 setReloadVersion((value) => value + 1);
@@ -386,6 +475,16 @@ export const NormalDashboardPage: React.FC = () => {
               {monitoringError}
             </p>
           )}
+          {deleteMessage && (
+            <p role="status" className="text-emerald-600 font-medium">
+              {deleteMessage}
+            </p>
+          )}
+          {deleteError && (
+            <p role="alert" className="text-red-600 font-medium">
+              {deleteError}
+            </p>
+          )}
         </section>
       )}
 
@@ -455,12 +554,12 @@ export const NormalDashboardPage: React.FC = () => {
                   <div className="absolute right-0 mt-1 w-48 rounded-xl border border-[var(--hl-border-strong)] bg-[var(--hl-surface-elevated)] shadow-[var(--hl-shadow-md)] z-20 p-1">
                     <button
                       type="button"
-                      disabled={monitoringBusy || monitoringLoading || scanning}
+                      disabled={monitoringBusy || monitoringLoading || scanning || deleting}
                       onClick={() => {
                         void toggleIncidentStatus(activeIncident.id);
                         setIncidentMenuOpen(false);
                       }}
-                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer flex items-center gap-2"
+                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {activeIncident.status === 'Active' ? (
                         <>
@@ -476,16 +575,22 @@ export const NormalDashboardPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={liveMode}
+                      disabled={liveMode && (deleting || scanning || monitoringBusy || monitoringLoading)}
                       onClick={() => {
-                        if (liveMode) return;
+                        if (liveMode) {
+                          setDeleteConfirmId(activeIncident.id);
+                          setDeleteMessage('');
+                          setDeleteError('');
+                          setIncidentMenuOpen(false);
+                          return;
+                        }
                         deleteMonitoredIncident(activeIncident.id);
                         setIncidentMenuOpen(false);
                       }}
-                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer flex items-center gap-2"
+                      className="w-full text-left rounded-lg px-3 py-2 text-xs text-[var(--hl-danger-fg)] hover:bg-[var(--hl-danger-bg)] cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      {liveMode ? 'Removal not available yet' : 'Remove Incident'}
+                      {liveMode ? 'Remove Monitoring' : 'Remove Incident'}
                     </button>
                   </div>
                 )}
@@ -495,11 +600,47 @@ export const NormalDashboardPage: React.FC = () => {
 
           {liveMode && (
             <div className="pt-3 border-t border-[var(--hl-border)] space-y-2">
+              {liveMode && deleteConfirmId === activeIncident.id && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm monitoring removal"
+                  className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 p-3 space-y-2 text-xs"
+                >
+                  <p className="font-semibold text-[var(--hl-danger-fg)]">
+                    Remove this saved monitoring search?
+                  </p>
+                  <p className="text-[var(--hl-text-secondary)]">
+                    This stops saved monitoring without deleting previous search results,
+                    videos, comments, or alerts.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => {
+                        void handleDeleteMonitoring(activeIncident.id);
+                      }}
+                      className="rounded-lg bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {deleting ? 'Removing...' : 'Confirm Remove'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setDeleteConfirmId(null)}
+                      className="rounded-lg border border-[var(--hl-border-strong)] px-3 py-1.5 font-medium text-[var(--hl-text)] hover:bg-[var(--hl-surface-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   disabled={
-                    scanning || monitoringBusy || monitoringLoading ||
+                    scanning || monitoringBusy || monitoringLoading || deleting ||
                     activeIncident.status !== 'Active'
                   }
                   onClick={() => {

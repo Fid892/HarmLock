@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -84,6 +84,38 @@ function getFriendlySearchError(error?: string): string {
 }
 
 
+function getCommentStatusMessage(status?: string): string {
+  const normalized = (status ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+  switch (normalized) {
+    case 'ok':
+    case 'success':
+    case 'completed':
+      return 'Retrieval completed within the requested scope.';
+    case 'commentsdisabled':
+    case 'disabled':
+      return 'Comments are disabled for this video.';
+    case 'nocomments':
+    case 'empty':
+      return 'No comments were returned.';
+    case 'quotaexceeded':
+      return 'YouTube API quota was reached.';
+    case 'ratelimited':
+      return 'YouTube temporarily limited requests.';
+    case 'partial':
+      return 'Only some requested comments were retrieved.';
+    case 'failed':
+    case 'error':
+      return 'Comment retrieval failed.';
+    default:
+      return status
+        ? status.replace(/_/g, ' ')
+        : 'Retrieval status unavailable.';
+  }
+}
+
 function getSearchStatusMessage(status?: string): string {
   switch (status) {
     case 'ok':
@@ -114,8 +146,30 @@ const SEVERITY_ORDER: Record<SeverityLevel, number> = {
   Neither: 1,
 };
 
+function getMetadataMatchBadge(level?: string): { label: string; className: string } | null {
+  switch (level) {
+    case 'strong':
+      return {
+        label: 'Strong Metadata Match',
+        className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      };
+    case 'weak':
+      return {
+        label: 'Weak / Partial Metadata Match',
+        className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+      };
+    case 'uncertain':
+      return {
+        label: 'Uncertain Metadata Match',
+        className: 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
+      };
+    default:
+      return null;
+  }
+}
+
 export const SearchDetectPage: React.FC = () => {
-  const { videos, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
+  const { videos, profile, openEvidenceModalForVideo, addMonitoredIncident } = useHarmLock();
 
   const liveMode = isLiveBackendConfigured();
   const [liveResponse, setLiveResponse] =
@@ -126,12 +180,58 @@ export const SearchDetectPage: React.FC = () => {
   const [keyword, setKeyword] = useState(liveMode ? '' : 'Early Money');
   const [monitoringMode, setMonitoringMode] = useState<MonitoringMode>('from-date');
   const [fromDate, setFromDate] = useState('2026-10-01');
+  const [searchOrder, setSearchOrder] = useState<'relevance' | 'date'>('relevance');
+  const [commentOrder, setCommentOrder] = useState<'relevance' | 'time'>('relevance');
 
   const [includeReplies, setIncludeReplies] = useState(false);
 
   const [validationError, setValidationError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState('');
   const [savingMonitoring, setSavingMonitoring] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const searchEpochRef = useRef(0);
+  const monitoringEpochRef = useRef(0);
+  const monitoringBusyRef = useRef(false);
+  const userId = profile.id ?? null;
+
+  useEffect(() => {
+    if (liveMode) {
+      setLiveResponse(null);
+      setHasSearched(false);
+      setLoading(false);
+      setSavingMonitoring(false);
+      setMonitoringFeedback(null);
+      setSimulatedError(null);
+      setValidationError('');
+      setCancelNotice('');
+      setPersonName('');
+      setChannelName('');
+      setKeyword('');
+      setIncludeReplies(false);
+      monitoringBusyRef.current = false;
+    }
+
+    return () => {
+      searchEpochRef.current += 1;
+      monitoringEpochRef.current += 1;
+      monitoringBusyRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, [userId, liveMode]);
+
+  const handleCancelSearch = () => {
+    if (!loading) return;
+    searchEpochRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setLoading(false);
+    setSimulatedError(null);
+    setCancelNotice(
+      'Search cancelled in your browser. Any request already running on the backend may still finish and consume YouTube API quota.'
+    );
+  };
   const [monitoringFeedback, setMonitoringFeedback] = useState<{
     searchId: number;
     message: string;
@@ -149,16 +249,23 @@ export const SearchDetectPage: React.FC = () => {
     );
 
   const handleSaveMonitoring = async () => {
-    if (!liveResponse || !canSaveMonitoring || savingMonitoring || loading) {
+    if (
+      !liveResponse || !canSaveMonitoring ||
+      savingMonitoring || loading || monitoringBusyRef.current
+    ) {
       return;
     }
 
     const searchId = liveResponse.searchId;
+    const monitoringEpoch = monitoringEpochRef.current;
+    monitoringBusyRef.current = true;
     setSavingMonitoring(true);
     setMonitoringFeedback(null);
 
     try {
       const response = await saveMonitoring(searchId);
+
+      if (monitoringEpochRef.current !== monitoringEpoch) return;
 
       if (!response.ok || !response.data) {
         setMonitoringFeedback({
@@ -179,13 +286,18 @@ export const SearchDetectPage: React.FC = () => {
         error: false,
       });
     } catch {
+      if (monitoringEpochRef.current !== monitoringEpoch) return;
+
       setMonitoringFeedback({
         searchId,
         message: 'Unable to save monitoring. Please try again.',
         error: true,
       });
     } finally {
-      setSavingMonitoring(false);
+      if (monitoringEpochRef.current === monitoringEpoch) {
+        monitoringBusyRef.current = false;
+        setSavingMonitoring(false);
+      }
     }
   };
   const [simulatedError, setSimulatedError] = useState<string | null>(null);
@@ -259,27 +371,47 @@ export const SearchDetectPage: React.FC = () => {
         return;
       }
 
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const epoch = searchEpochRef.current + 1;
+      searchEpochRef.current = epoch;
+
       setLoading(true);
-      setLiveResponse(null);
-      setHasSearched(false);
+      setCancelNotice('');
+      setMonitoringFeedback(null);
 
       try {
-        const response = await searchYouTube({
-          person_name: personName.trim(),
-          channel_name: channelName.trim(),
-          keyword: keyword.trim(),
-          monitoring_mode: monitoringMode,
-          from_date: monitoringMode === 'from-date' ? fromDate : '',
-          search_order: 'relevance',
-          comment_order: 'relevance',
-          max_videos: 3,
-          max_comments_per_video: 10,
-          max_pages_per_video: 1,
-          max_total_comment_pages: 5,
-          max_estimated_quota_units: 250,
-          include_video_comment_counts: true,
-          include_replies: includeReplies,
-        });
+        const response = await searchYouTube(
+          {
+            person_name: personName.trim(),
+            channel_name: channelName.trim(),
+            keyword: keyword.trim(),
+            monitoring_mode: monitoringMode,
+            from_date: monitoringMode === 'from-date' ? fromDate : '',
+            search_order: searchOrder,
+            comment_order: commentOrder,
+            max_videos: 3,
+            max_comments_per_video: 10,
+            max_pages_per_video: 1,
+            max_total_comment_pages: 5,
+            max_estimated_quota_units: 250,
+            include_video_comment_counts: true,
+            include_replies: includeReplies,
+          },
+          controller.signal,
+        );
+
+        if (searchEpochRef.current !== epoch) {
+          return;
+        }
+
+        if (response.aborted) {
+          setCancelNotice(
+            'Search cancelled in your browser. Any request already running on the backend may still finish and consume YouTube API quota.'
+          );
+          return;
+        }
 
         if (!response.ok || !response.data) {
           setSimulatedError(
@@ -291,9 +423,14 @@ export const SearchDetectPage: React.FC = () => {
         setLiveResponse(response.data);
         setHasSearched(true);
       } catch {
-        setSimulatedError('Unable to complete live YouTube search.');
+        if (searchEpochRef.current === epoch && !controller.signal.aborted) {
+          setSimulatedError('Unable to complete live YouTube search.');
+        }
       } finally {
-        setLoading(false);
+        if (searchEpochRef.current === epoch) {
+          abortControllerRef.current = null;
+          setLoading(false);
+        }
       }
 
       return;
@@ -314,7 +451,9 @@ export const SearchDetectPage: React.FC = () => {
   };
 
   const handleReset = () => {
-    if (loading) return;
+    if (loading || savingMonitoring) return;
+    setCancelNotice('');
+    setMonitoringFeedback(null);
     setLiveResponse(null);
     setIncludeReplies(false);
     setPersonName('');
@@ -345,19 +484,21 @@ export const SearchDetectPage: React.FC = () => {
           <h2 className="text-sm font-bold text-[var(--hl-text)]">
             Search for a Person / Issue / Keyword
           </h2>
-          <button
-            type="button"
-            onClick={() =>
-              setSimulatedError((prev) =>
-                prev
-                  ? null
-                  : 'YouTube Data API search quota temporarily unavailable (Demo error state test).'
-              )
-            }
-            className="text-[11px] font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
-          >
-            {simulatedError ? 'Clear Error State' : 'Test Error State'}
-          </button>
+          {!liveMode && (
+            <button
+              type="button"
+              onClick={() =>
+                setSimulatedError((prev) =>
+                  prev
+                    ? null
+                    : 'YouTube Data API search quota temporarily unavailable (Demo error state test).'
+                )
+              }
+              className="text-[11px] font-medium text-[var(--hl-text-secondary)] hover:text-[var(--hl-text)] cursor-pointer"
+            >
+              {simulatedError ? 'Clear Error State' : 'Test Error State'}
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSearch} className="space-y-4">
@@ -502,16 +643,71 @@ export const SearchDetectPage: React.FC = () => {
                     : 'Save & Monitor'}
                 </button>
               )}
+              {liveMode && loading && (
+                <button
+                  type="button"
+                  onClick={handleCancelSearch}
+                  className="rounded-lg border border-[var(--hl-border-strong)] bg-[var(--hl-surface)] hover:bg-[var(--hl-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--hl-text)] cursor-pointer"
+                >
+                  Cancel Search
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={loading}
-                className="hl-btn-primary rounded-lg px-5 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-2"
+                className="hl-btn-primary rounded-lg px-5 py-2 text-xs font-semibold cursor-pointer inline-flex items-center gap-2 disabled:opacity-50"
               >
                 <Search className="w-3.5 h-3.5" />
                 {loading ? 'Searching...' : 'Search'}
               </button>
             </div>
           </div>
+
+          {liveMode && (
+            <div className="flex flex-wrap items-center gap-4 text-xs pt-2 border-t border-[var(--hl-border)]">
+              <div className="flex items-center gap-2">
+                <label htmlFor="sd-search-order" className="font-semibold text-[var(--hl-text-secondary)]">
+                  Video Sort Order:
+                </label>
+                <select
+                  id="sd-search-order"
+                  value={searchOrder}
+                  disabled={loading}
+                  onChange={(e) => setSearchOrder(e.target.value as 'relevance' | 'date')}
+                  className="hl-select w-auto py-1.5 text-xs"
+                >
+                  <option value="relevance">Relevance</option>
+                  <option value="date">Latest Date</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label htmlFor="sd-comment-order" className="font-semibold text-[var(--hl-text-secondary)]">
+                  Comment Sort Order:
+                </label>
+                <select
+                  id="sd-comment-order"
+                  value={commentOrder}
+                  disabled={loading}
+                  onChange={(e) => setCommentOrder(e.target.value as 'relevance' | 'time')}
+                  className="hl-select w-auto py-1.5 text-xs"
+                >
+                  <option value="relevance">Top / Relevance</option>
+                  <option value="time">Newest First</option>
+                </select>
+              </div>
+
+              <span className="text-[var(--hl-text-secondary)]">
+                (Applied when you click Search)
+              </span>
+            </div>
+          )}
+
+          {cancelNotice && (
+            <p role="status" className="text-xs text-amber-700 dark:text-amber-300 font-medium">
+              {cancelNotice}
+            </p>
+          )}
 
           {liveMode && (
             <label className="flex items-center gap-2 text-xs text-[var(--hl-text)] cursor-pointer">
@@ -681,7 +877,7 @@ export const SearchDetectPage: React.FC = () => {
                   </p>
                 )}
 
-                {!liveResponse.result.executionCompleted && (
+                {liveResponse.result.executionCompleted === false && (
                   <p className="font-semibold text-amber-600">
                     Search execution did not complete.
                   </p>
@@ -700,11 +896,53 @@ export const SearchDetectPage: React.FC = () => {
                 </p>
               </section>
             )}
+            {liveResponse?.notificationStatus === 'failed' && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 dark:text-amber-300"
+              >
+                <p className="font-semibold">
+                  Notification creation failed.
+                </p>
+                <p>
+                  Your detection results are saved, but alerts could not
+                  be generated. Review the detected comments directly.
+                </p>
+              </div>
+            )}
+
             {liveResponse?.result.message && (
               <p>{liveResponse.result.message}</p>
             )}
+            {(liveResponse?.result.summary?.quotaExhausted ||
+              liveResponse?.result.status === 'quota_exceeded') && (
+              <p role="status" className="text-amber-600 font-medium">
+                YouTube API quota was reached. Results may be incomplete.
+                Please wait for the quota to reset before retrying.
+              </p>
+            )}
+
+            {(liveResponse?.result.summary?.rateLimited ||
+              liveResponse?.result.status === 'rate_limited') && (
+              <p role="status" className="text-amber-600 font-medium">
+                YouTube temporarily limited requests.
+                Please wait before searching again.
+              </p>
+            )}
+
             {liveResponse?.result.truncated && (
-              <p>Results are limited by the configured retrieval limits.</p>
+              <p role="status" className="text-amber-600 font-medium">
+                Retrieval stopped at a configured limit.
+                Additional videos, comments, or replies may exist.
+                These results do not represent all YouTube content.
+              </p>
+            )}
+
+            {liveResponse?.result.status === 'partial' && (
+              <p className="text-amber-600 font-medium">
+                Partial results are available. Missing content must not
+                be interpreted as an absence of cyberbullying.
+              </p>
             )}
             {liveResponse?.cacheHit && (
               <p>Loaded from cached search results.</p>
@@ -803,24 +1041,24 @@ export const SearchDetectPage: React.FC = () => {
               {liveResponse?.result.videos.map((vid) => (
                 <article
                   key={vid.videoId}
-                  className="py-4 flex flex-col lg:flex-row gap-4"
+                  className="py-4 flex flex-col gap-4 min-w-0"
                 >
-                  <div className="flex items-start gap-4 flex-1 min-w-0">
+                  <div className="flex flex-col sm:flex-row items-start gap-4 w-full min-w-0">
                     {vid.thumbnailUrl ? (
                       <img
                         src={vid.thumbnailUrl}
                         alt={vid.title}
                         loading="lazy"
                         referrerPolicy="no-referrer"
-                        className="w-36 aspect-video object-cover rounded-lg shrink-0"
+                        className="w-full sm:w-36 max-w-full aspect-video object-cover rounded-lg shrink-0"
                       />
                     ) : (
-                      <div className="w-36 aspect-video rounded-lg bg-[var(--hl-surface-muted)] flex items-center justify-center text-xs">
+                      <div className="w-full sm:w-36 max-w-full aspect-video rounded-lg bg-[var(--hl-surface-muted)] flex items-center justify-center text-xs shrink-0">
                         Thumbnail unavailable
                       </div>
                     )}
 
-                    <div className="space-y-2 min-w-0 flex-1">
+                    <div className="space-y-2 min-w-0 w-full flex-1">
                       <h3 className="text-sm font-bold text-[var(--hl-text)] break-words">
                         {vid.title}
                       </h3>
@@ -844,10 +1082,55 @@ export const SearchDetectPage: React.FC = () => {
                         Original YouTube Link
                         <ExternalLink className="w-3 h-3" />
                       </a>
+
+                      {(() => {
+                        const match = vid.metadataMatch;
+                        if (!match) {
+                          return (
+                            <p className="text-[11px] text-[var(--hl-text-muted)]">
+                              Metadata match details unavailable (legacy cached result).
+                            </p>
+                          );
+                        }
+                        const badge = getMetadataMatchBadge(match.matchLevel);
+                        return (
+                          <div className="rounded-md border border-[var(--hl-border)] p-2 space-y-1 text-[11px]">
+                            {badge && (
+                              <span className={`inline-flex items-center rounded-full border px-2 py-0.5 font-semibold ${badge.className}`}>
+                                {badge.label}
+                              </span>
+                            )}
+                            {match.personMatchedIn && match.personMatchedIn.length > 0 && (
+                              <p className="text-[var(--hl-text-secondary)]">
+                                Person phrase matched in: <strong>{match.personMatchedIn.join(', ')}</strong>
+                              </p>
+                            )}
+                            {match.matchedPersonTerms && match.matchedPersonTerms.length > 0 && (
+                              <p className="text-[var(--hl-text-secondary)]">
+                                Matched person terms: <strong>{match.matchedPersonTerms.join(', ')}</strong>
+                              </p>
+                            )}
+                            {match.missingPersonTerms && match.missingPersonTerms.length > 0 && (
+                              <p className="text-[var(--hl-text-secondary)]">
+                                Missing person terms: {match.missingPersonTerms.join(', ')}
+                              </p>
+                            )}
+                            {match.matchedKeywordTerms && match.matchedKeywordTerms.length > 0 && (
+                              <p className="text-[var(--hl-text-secondary)]">
+                                Matched keyword terms: <strong>{match.matchedKeywordTerms.join(', ')}</strong>
+                              </p>
+                            )}
+                            <p className="text-[var(--hl-text-muted)]">
+                              {match.disclaimer ||
+                                'Metadata match reflects YouTube snippet text only and does not prove identity or cyberbullying.'}
+                            </p>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
-                  <div className="text-xs space-y-2 lg:min-w-[180px]">
+                  <div className="text-xs space-y-2 w-full min-w-0 rounded-lg border border-[var(--hl-border)] p-3">
                     <p>
                       Total comments:{' '}
                       <strong>
@@ -863,7 +1146,7 @@ export const SearchDetectPage: React.FC = () => {
                     </p>
 
                     <p>
-                      Comment retrieval: {vid.commentStatus}
+                      Comment retrieval: {getCommentStatusMessage(vid.commentStatus)}
                     </p>
 
                     <p>
@@ -897,7 +1180,7 @@ export const SearchDetectPage: React.FC = () => {
                       Classification: {vid.mlClassificationStatus ?? 'Pending'}
                     </span>
                   </div>
-                  <details className="w-full lg:max-w-sm rounded-lg border border-[var(--hl-border)] p-3">
+                  <details className="w-full min-w-0 rounded-lg border border-[var(--hl-border)] p-3">
                     <summary className="cursor-pointer text-xs font-semibold text-[var(--hl-text)]">
                       View Retrieved Comments ({vid.comments.length})
                     </summary>
@@ -905,7 +1188,7 @@ export const SearchDetectPage: React.FC = () => {
                     <div className="mt-3 space-y-3 max-h-96 overflow-y-auto">
                       {vid.comments.length === 0 && (
                         <p className="text-xs text-[var(--hl-text-secondary)]">
-                          No comments retrieved. Status: {vid.commentStatus}
+                          No comments retrieved. {getCommentStatusMessage(vid.commentStatus)}
                         </p>
                       )}
 

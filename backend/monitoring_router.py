@@ -1,4 +1,6 @@
 from typing import Literal
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -89,7 +91,18 @@ def save_monitoring(
         )
 
     params = source.search_parameters
-    cache_key = source.cache_key
+    # Monitoring identity must remain independent of cache versions.
+    normalized_parameters = json.dumps(
+        params,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+    cache_key = hashlib.sha256(
+        normalized_parameters.encode("utf-8")
+    ).hexdigest()
 
     existing_query = select(MonitoredSearch).where(
         MonitoredSearch.user_id == user_id,
@@ -231,6 +244,7 @@ def run_monitoring(
     )
     from search_schemas import YouTubeSearchRequest
     from search_classification import classify_detection_result
+    from notification_service import safely_generate_detection_alerts
     from search_storage import (
         store_detection_result,
         is_cacheable_result,
@@ -331,6 +345,15 @@ def run_monitoring(
         })
         row.last_checked_at = datetime.now(timezone.utc)
 
+        # Flush monitoring updates before entering the alert savepoint.
+        db.flush()
+
+        notification_outcome = safely_generate_detection_alerts(
+            db=db,
+            user_id=user_id,
+            result=result,
+        )
+
         db.flush()
         db.refresh(row)
 
@@ -346,6 +369,7 @@ def run_monitoring(
                 "classificationSummary"
             ),
             "summary": result.get("summary"),
+            **notification_outcome,
         }
 
         db.commit()
@@ -362,3 +386,43 @@ def run_monitoring(
         ) from None
 
     return response
+
+
+@router.delete("/{monitoring_id}")
+def delete_monitoring(
+    monitoring_id: int,
+    auth: tuple[User, UserSession] = Depends(
+        get_current_session_user
+    ),
+    db: Session = Depends(get_db),
+):
+    """Remove only the current user's saved monitoring search entry."""
+    row = db.scalar(
+        select(MonitoredSearch)
+        .where(
+            MonitoredSearch.id == monitoring_id,
+            MonitoredSearch.user_id == auth[0].id,
+        )
+        .with_for_update()
+    )
+
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Monitoring record not found.",
+        )
+
+    try:
+        db.delete(row)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Monitoring record could not be removed.",
+        ) from None
+
+    return {
+        "success": True,
+        "deletedId": monitoring_id,
+    }

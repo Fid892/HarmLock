@@ -1,5 +1,6 @@
 
 import logging
+from contextlib import asynccontextmanager
 from typing import Dict, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -9,10 +10,15 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import Base, get_db, engine
+import models  # noqa: F401 - register auth tables on Base.metadata
+import search_models  # noqa: F401 - register search tables on Base.metadata
+import monitoring_models  # noqa: F401 - register monitoring tables on Base.metadata
+import notification_models  # noqa: F401 - register notification tables on Base.metadata
 from auth_router import router as auth_router
 from search_router import router as search_router
 from monitoring_router import router as monitoring_router
+from notification_router import router as notification_router
 from ml_service.inference import ModelLoadError, get_predictor
 
 
@@ -39,14 +45,48 @@ class MLPredictResponse(BaseModel):
     probabilities: Dict[SeverityLabel, float]
 
 
+def init_database(target_engine=None) -> list[str]:
+    """Create any missing tables in FK dependency order without modifying data.
+
+    Uses SQLAlchemy Base.metadata.create_all(checkfirst=True), which is
+    idempotent and preserves existing tables and rows. Note: this does NOT
+    apply schema migrations (ALTER TABLE) to already-existing tables.
+    """
+    active_engine = engine if target_engine is None else target_engine
+    table_names = sorted(Base.metadata.tables.keys())
+    Base.metadata.create_all(bind=active_engine, checkfirst=True)
+    return table_names
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        table_names = init_database(engine)
+        logger.info(
+            "Database initialization ready (%d tables verified: %s).",
+            len(table_names),
+            ", ".join(table_names),
+        )
+    except Exception as exc:
+        logger.error(
+            "Database initialization failed (%s).",
+            type(exc).__name__,
+        )
+        raise
+
+    yield
+
+
 app = FastAPI(
     title="HarmLock API",
     description="Backend API for HarmLock Cyberbullying Detection System",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 app.include_router(auth_router)
 app.include_router(search_router)
 app.include_router(monitoring_router)
+app.include_router(notification_router)
 
 # Allow the React frontend to communicate with the backend
 app.add_middleware(

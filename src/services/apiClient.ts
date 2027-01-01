@@ -19,6 +19,7 @@ export interface ApiResult<T> {
   mode: 'live' | 'demo';
   data?: T;
   error?: string;
+  aborted?: boolean;
 }
 
 export async function apiRequest<T>(
@@ -55,6 +56,14 @@ export async function apiRequest<T>(
     const data = (await response.json()) as T;
     return { ok: true, mode: 'live', data };
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        mode: 'live',
+        aborted: true,
+        error: 'Request cancelled.',
+      };
+    }
     return {
       ok: false,
       mode: 'live',

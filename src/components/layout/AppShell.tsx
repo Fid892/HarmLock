@@ -56,6 +56,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     mobileNavOpen,
     setMobileNavOpen,
     notifications,
+    notificationUnreadCount,
+    notificationsLoading,
+    notificationsError,
+    refreshNotifications,
     markNotificationRead,
     profile,
     youtubeChannel,
@@ -76,7 +80,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const roleNotifications = notifications.filter(
     (n) => n.roleScope === 'both' || n.roleScope === userRole
   );
-  const unreadCount = roleNotifications.filter((n) => !n.read).length;
+  const unreadCount = notificationUnreadCount;
   const isLive = isLiveBackendConfigured();
 
   useEffect(() => {
@@ -493,6 +497,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 onClick={() => {
+                  if (!notifOpen && isLive) {
+                    refreshNotifications();
+                  }
                   setNotifOpen((o) => !o);
                   setProfileOpen(false);
                 }}
@@ -526,6 +533,34 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     </button>
                   </div>
                   <div className="max-h-80 overflow-y-auto divide-y divide-[var(--hl-border)]">
+                    {isLive && notificationsLoading && (
+                      <p className="px-4 py-3 text-xs text-[var(--hl-text-secondary)]">
+                        Loading notifications...
+                      </p>
+                    )}
+
+                    {isLive && notificationsError && (
+                      <div className="px-4 py-3 text-xs">
+                        <p className="text-[var(--hl-danger-fg)]">
+                          {notificationsError}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={refreshNotifications}
+                          className="mt-2 font-semibold text-[var(--hl-accent-fg)] hover:underline"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    {!notificationsLoading && !notificationsError &&
+                      roleNotifications.length === 0 && (
+                        <p className="px-4 py-6 text-center text-xs text-[var(--hl-text-secondary)]">
+                          No notifications yet.
+                        </p>
+                    )}
+
                     {roleNotifications.slice(0, 4).map((n) => (
                       <button
                         key={n.id}
@@ -533,7 +568,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         onClick={() => {
                           markNotificationRead(n.id, true);
                           setNotifOpen(false);
-                          navigate(n.targetRoute);
+                          navigate(
+                            isLive && userRole === 'creator' && n.targetRoute === 'search'
+                              ? 'notifications'
+                              : n.targetRoute
+                          );
                         }}
                         className={`w-full text-left px-4 py-3 hover:bg-[var(--hl-surface-hover)] cursor-pointer transition-colors ${
                           !n.read ? 'bg-[var(--hl-accent-bg)]/50' : ''
@@ -549,7 +588,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           {n.description}
                         </p>
                         <span className="text-[10px] text-[var(--hl-text-muted)] mt-1 block">
-                          {n.timestamp}
+                          {isLive && !Number.isNaN(Date.parse(n.timestamp))
+                            ? new Date(n.timestamp).toLocaleString()
+                            : n.timestamp}
                         </span>
                       </button>
                     ))}

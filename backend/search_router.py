@@ -12,7 +12,11 @@ from database import get_db
 from auth_router import get_current_session_user
 from models import User, UserSession
 from search_schemas import YouTubeSearchRequest
-from search_classification import classify_detection_result
+from search_classification import (
+    classify_detection_result,
+    get_active_model_fingerprint,
+)
+from notification_service import safely_generate_detection_alerts
 
 from search_storage import (
     find_cached_search,
@@ -181,7 +185,15 @@ def save_detection_result(
             allow_cache=is_cacheable_result(result),
         )
 
+        # Ensure pending search writes are flushed before entering the alert savepoint.
+        db.flush()
         search_id = search.id
+
+        notification_outcome = safely_generate_detection_alerts(
+            db=db,
+            user_id=user_id,
+            result=result,
+        )
 
         db.commit()
 
@@ -199,6 +211,7 @@ def save_detection_result(
         "searchId": search_id,
         "cacheHit": False,
         "result": result,
+        **notification_outcome,
     }
 
 @router.post(
@@ -241,13 +254,34 @@ def search_youtube(
 
     if cached_response is not None:
         cached_result = cached_response["result"]
+        cached_status = cached_result.get("mlClassificationStatus")
+        cached_fingerprint = cached_result.get("mlModelFingerprint")
 
-        if cached_result.get("mlClassificationStatus") in (
-            "completed", "no_comments"
-        ):
+        if cached_status == "no_comments":
             return cached_response
 
+        if cached_status == "completed":
+            current_fingerprint = get_active_model_fingerprint()
+            if (
+                current_fingerprint is None
+                or cached_fingerprint == current_fingerprint
+            ):
+                return cached_response
+
         classify_detection_result(cached_result)
+
+        # Preserve historical completed predictions in DB, but NEVER return stale
+        # predictions as current when reclassification with the new model fails.
+        if (
+            cached_status == "completed"
+            and cached_result.get("mlClassificationStatus") == "unavailable"
+        ):
+            return {
+                **cached_response,
+                "mlCacheStatus": "stale_model_unavailable",
+                "notificationStatus": "skipped",
+                "notificationsCreated": 0,
+            }
 
         try:
             updated = update_cached_classification(
@@ -256,11 +290,26 @@ def search_youtube(
                 search_id=cached_response["searchId"],
                 search_parameters=search_parameters,
                 result=cached_result,
+                expected_status=cached_status,
+                expected_fingerprint=cached_fingerprint,
+                check_expected=True,
             )
 
             if updated:
+                # Ensure cached classification updates are flushed before the alert savepoint.
+                db.flush()
+
+                notification_outcome = safely_generate_detection_alerts(
+                    db=db,
+                    user_id=user_id,
+                    result=cached_result,
+                )
+
                 db.commit()
-                return cached_response
+                return {
+                    **cached_response,
+                    **notification_outcome,
+                }
 
             db.rollback()
 

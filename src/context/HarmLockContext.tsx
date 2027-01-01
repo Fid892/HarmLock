@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   INITIAL_COMMENTS,
   INITIAL_CONNECTED_CHANNEL,
@@ -10,6 +10,22 @@ import {
   INITIAL_USER_PROFILE,
   SAMPLE_DETECTED_VIDEOS,
 } from '../data/mockData';
+import { isLiveBackendConfigured } from '../services/apiClient';
+import {
+  fetchCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+  type BackendUser,
+} from '../services/authService';
+import {
+  getNotifications,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+  type UpdateNotificationPreferences,
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
+} from '../services/notificationService';
 import { evaluateCommentPolicy } from '../services/moderationEngine';
 import {
   executeCommentModerationAction,
@@ -43,16 +59,32 @@ interface EvidenceModalState {
   draftReport?: CybercrimeReport;
 }
 
+interface AuthActionResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface HarmLockContextValue {
+  isAuthChecking: boolean;
   isAuthenticated: boolean;
   userRole: UserRole;
   setUserRole: (role: UserRole) => void;
   authScreen: AuthScreen;
   setAuthScreen: (screen: AuthScreen) => void;
 
-  login: (email: string, role?: UserRole) => void;
-  register: (name: string, email: string, role: UserRole) => void;
-  logout: () => void;
+  login: (
+    email: string,
+    password: string,
+    rememberMe?: boolean,
+    role?: UserRole
+  ) => Promise<AuthActionResult>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    role: UserRole
+  ) => Promise<AuthActionResult>;
+  logout: () => Promise<void>;
 
   currentRoute: NavRoute;
   navigate: (route: NavRoute, options?: { reportsFilter?: ReportsTabFilter; severityTab?: Exclude<SeverityLevel, 'Neither'> }) => void;
@@ -113,6 +145,13 @@ interface HarmLockContextValue {
   retryAutoModeration: (commentId: string) => void;
 
   notifications: NotificationItem[];
+  notificationUnreadCount: number;
+  notificationsLoading: boolean;
+  notificationPreferencesLoading: boolean;
+  notificationPreferencesError: string | null;
+  notificationsError: string | null;
+  refreshNotifications: () => void;
+  retryNotificationPreferences: () => void;
   markNotificationRead: (id: string, read?: boolean) => void;
   markAllNotificationsRead: () => void;
   clearNotifications: () => void;
@@ -178,8 +217,39 @@ function applyThemeDom(theme: ThemePreference) {
   }
 }
 
+const EMPTY_LIVE_CHANNEL: ConnectedYouTubeChannel = {
+  connectionState: 'disconnected',
+  channelId: '',
+  channelName: '',
+  handle: '',
+  avatarInitials: '',
+  subscribers: '',
+  ownerEmail: '',
+  lastSyncedAt: '',
+  scopes: [],
+  hasModerationWriteScope: false,
+};
+
+function mapBackendUserToProfile(user: BackendUser): UserProfile {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    roleTitle: user.roleTitle,
+    organization: user.organization,
+    avatarInitials: user.avatarInitials,
+    createdAt: user.created_at,
+  };
+}
+
 export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const notificationSessionRef = useRef(0);
+  const preferenceSaveBusyRef = useRef(false);
+  const preferencesReadyRef = useRef(false);
+  const [notificationSessionVersion, setNotificationSessionVersion] = useState(0);
+
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthChecking, setIsAuthChecking] = useState(() => isLiveBackendConfigured());
   const [userRole, setUserRoleState] = useState<UserRole>('normal');
   const [authScreen, setAuthScreen] = useState<AuthScreen>('login');
   const [currentRoute, setCurrentRoute] = useState<NavRoute>('dashboard');
@@ -191,27 +261,44 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [monitoredIncidents, setMonitoredIncidents] = useState<MonitoredIncident[]>(() =>
-    loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)
+    isLiveBackendConfigured()
+      ? []
+      : loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)
   );
   const [activeIncidentId, setActiveIncidentId] = useState<string>(
-    () => loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)[0]?.id || 'inc-early-money'
+    () => isLiveBackendConfigured()
+      ? ''
+      : loadStoredJson(STORAGE_KEYS.incidents, INITIAL_MONITORED_INCIDENTS)[0]?.id || 'inc-early-money'
   );
 
-  const [videos, setVideos] = useState<DetectedVideo[]>(SAMPLE_DETECTED_VIDEOS);
-  const [comments, setComments] = useState<VideoCommentItem[]>(INITIAL_COMMENTS);
+  const [videos, setVideos] = useState<DetectedVideo[]>(() => isLiveBackendConfigured() ? [] : SAMPLE_DETECTED_VIDEOS);
+  const [comments, setComments] = useState<VideoCommentItem[]>(() => isLiveBackendConfigured() ? [] : INITIAL_COMMENTS);
   const [moderationHistory, setModerationHistory] = useState<ModerationHistoryEntry[]>(
-    INITIAL_MODERATION_HISTORY
+    () => isLiveBackendConfigured() ? [] : INITIAL_MODERATION_HISTORY
   );
   const [reports, setReports] = useState<CybercrimeReport[]>(() =>
-    loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
+    isLiveBackendConfigured()
+      ? []
+      : loadStoredJson(STORAGE_KEYS.reports, INITIAL_REPORTS)
   );
 
   const [evidenceModal, setEvidenceModal] = useState<EvidenceModalState>({ open: false });
 
   const [youtubeChannel, setYoutubeChannel] = useState<ConnectedYouTubeChannel>(() =>
-    loadStoredJson(STORAGE_KEYS.youtubeDemoChannel, INITIAL_CONNECTED_CHANNEL)
+    isLiveBackendConfigured()
+      ? { ...EMPTY_LIVE_CHANNEL }
+      : loadStoredJson(STORAGE_KEYS.youtubeDemoChannel, INITIAL_CONNECTED_CHANNEL)
   );
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => isLiveBackendConfigured() ? [] : INITIAL_NOTIFICATIONS);
+  const [notificationPreferencesLoading, setNotificationPreferencesLoading] = useState(false);
+  const [notificationPreferencesError, setNotificationPreferencesError] = useState<string | null>(null);
+
+  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const notificationRefreshRef = useRef<(() => void) | null>(null);
+  const [preferencesRetryVersion, setPreferencesRetryVersion] = useState(0);
+
   const [profile, setProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
   const [settings, setSettings] = useState<AppSettings>(() => {
     let savedTheme: ThemePreference = 'light';
@@ -226,20 +313,64 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
-    saveStoredJson(STORAGE_KEYS.incidents, monitoredIncidents);
+    if (!isLiveBackendConfigured()) {
+      saveStoredJson(STORAGE_KEYS.incidents, monitoredIncidents);
+    }
   }, [monitoredIncidents]);
 
   useEffect(() => {
-    saveStoredJson(STORAGE_KEYS.reports, reports);
+    if (!isLiveBackendConfigured()) {
+      saveStoredJson(STORAGE_KEYS.reports, reports);
+    }
   }, [reports]);
 
   useEffect(() => {
-    saveStoredJson(STORAGE_KEYS.youtubeDemoChannel, youtubeChannel);
+    if (!isLiveBackendConfigured()) {
+      saveStoredJson(STORAGE_KEYS.youtubeDemoChannel, youtubeChannel);
+    }
   }, [youtubeChannel]);
 
   useEffect(() => {
     applyThemeDom(settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    if (!isLiveBackendConfigured()) {
+      setIsAuthChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const res = await fetchCurrentUser();
+      if (cancelled) return;
+
+      if (res.ok && res.data?.user) {
+        notificationSessionRef.current += 1;
+        setNotificationSessionVersion(notificationSessionRef.current);
+        preferenceSaveBusyRef.current = false;
+        preferencesReadyRef.current = false;
+        setNotifications([]);
+        setLiveUnreadCount(0);
+        setNotificationsError(null);
+        setNotificationPreferencesError(null);
+        setNotificationPreferencesLoading(true);
+
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+      } else {
+        setIsAuthenticated(false);
+      }
+      setIsAuthChecking(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -253,14 +384,250 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }, 4500);
   }, []);
 
+  const refreshNotifications = useCallback(() => {
+    notificationRefreshRef.current?.();
+  }, []);
+
+  const retryNotificationPreferences = useCallback(() => {
+    if (preferenceSaveBusyRef.current) return;
+    preferencesReadyRef.current = false;
+    setNotificationPreferencesLoading(true);
+    setNotificationPreferencesError(null);
+    setPreferencesRetryVersion((prev) => prev + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!isLiveBackendConfigured()) return;
+
+    if (!isAuthenticated || profile.id == null) {
+      notificationRefreshRef.current = null;
+      setNotifications([]);
+      setLiveUnreadCount(0);
+      setNotificationsLoading(false);
+      setNotificationsError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let requestRunning = false;
+    let refreshQueued = false;
+
+    const controller = new AbortController();
+    const session = notificationSessionRef.current;
+
+    const isCurrent = () =>
+      !cancelled &&
+      !controller.signal.aborted &&
+      notificationSessionRef.current === session;
+
+    const loadNotifications = async (manual = false) => {
+      if (!isCurrent()) return;
+
+      if (!manual && document.visibilityState === 'hidden') {
+        return;
+      }
+
+      if (requestRunning) {
+        if (manual) refreshQueued = true;
+        return;
+      }
+
+      requestRunning = true;
+      setNotificationsLoading(true);
+
+      try {
+        const res = await getNotifications(controller.signal);
+
+        if (!isCurrent() || res.aborted) return;
+
+        if (res.ok && res.data) {
+          setNotifications(res.data.items);
+          setLiveUnreadCount(res.data.unreadCount);
+          setNotificationsError(null);
+        } else {
+          setNotificationsError(
+            'Unable to load notifications. Please retry.'
+          );
+        }
+      } catch {
+        if (isCurrent()) {
+          setNotificationsError(
+            'Unable to load notifications. Please retry.'
+          );
+        }
+      } finally {
+        requestRunning = false;
+
+        if (isCurrent()) {
+          if (refreshQueued) {
+            refreshQueued = false;
+            void loadNotifications(true);
+          } else {
+            setNotificationsLoading(false);
+          }
+        }
+      }
+    };
+
+    const refresh = () => {
+      void loadNotifications(true);
+    };
+
+    notificationRefreshRef.current = refresh;
+
+    void loadNotifications();
+
+    const interval = window.setInterval(() => {
+      void loadNotifications();
+    }, 30000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadNotifications();
+      }
+    };
+
+    document.addEventListener(
+      'visibilitychange',
+      handleVisibilityChange
+    );
+
+    return () => {
+      cancelled = true;
+      refreshQueued = false;
+      controller.abort();
+
+      if (notificationRefreshRef.current === refresh) {
+        notificationRefreshRef.current = null;
+      }
+
+      window.clearInterval(interval);
+
+      document.removeEventListener(
+        'visibilitychange',
+        handleVisibilityChange
+      );
+    };
+  }, [isAuthenticated, profile.id, notificationSessionVersion]);
+
+  useEffect(() => {
+    if (!isLiveBackendConfigured()) return;
+
+    if (!isAuthenticated || profile.id == null) {
+      setNotificationPreferencesLoading(false);
+      setNotificationPreferencesError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    setNotificationPreferencesLoading(true);
+    setNotificationPreferencesError(null);
+
+    const session = notificationSessionRef.current;
+    const isCurrent = () =>
+      !cancelled &&
+      !controller.signal.aborted &&
+      notificationSessionRef.current === session;
+
+    preferencesReadyRef.current = false;
+
+    const loadPreferences = async () => {
+      try {
+        const res = await getNotificationPreferences(controller.signal);
+
+        if (!isCurrent() || res.aborted) return;
+
+        if (res.ok && res.data) {
+          const preferences = res.data;
+          preferencesReadyRef.current = true;
+
+          setSettings((prev) => ({
+            ...prev,
+            severeInstantAlerts: preferences.severeInstantAlerts,
+            emailAlerts: preferences.emailAlerts,
+            channelCommentAlerts: preferences.channelCommentAlerts,
+            reportStatusAlerts: preferences.reportStatusAlerts,
+          }));
+        } else {
+          setNotificationPreferencesError(
+            'Unable to load saved alert preferences.'
+          );
+        }
+      } catch {
+        if (isCurrent()) {
+          setNotificationPreferencesError(
+            'Unable to load saved alert preferences.'
+          );
+        }
+      } finally {
+        if (isCurrent()) {
+          setNotificationPreferencesLoading(false);
+        }
+      }
+    };
+
+    void loadPreferences();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isAuthenticated, profile.id, notificationSessionVersion, preferencesRetryVersion]);
+
+  const notificationUnreadCount = isLiveBackendConfigured()
+    ? liveUnreadCount
+    : notifications.filter(
+        (n) => !n.read && (n.roleScope === 'both' || n.roleScope === userRole)
+      ).length;
+
   const setUserRole = useCallback((role: UserRole) => {
+    if (isLiveBackendConfigured()) return;
     setUserRoleState(role);
     setCurrentRoute(role === 'creator' ? 'creator-dashboard' : 'dashboard');
     setMobileNavOpen(false);
   }, []);
 
   const login = useCallback(
-    (email: string, role: UserRole = 'normal') => {
+    async (
+      email: string,
+      password: string,
+      rememberMe = false,
+      role: UserRole = 'normal'
+    ): Promise<AuthActionResult> => {
+      if (isLiveBackendConfigured()) {
+        const res = await loginUser({ email: email.trim(), password, remember_me: rememberMe });
+        if (!res.ok || !res.data?.user) {
+          return {
+            ok: false,
+            error: res.error || 'Unable to sign in. Please verify your email and password.',
+          };
+        }
+
+        notificationSessionRef.current += 1;
+        setNotificationSessionVersion(notificationSessionRef.current);
+        preferenceSaveBusyRef.current = false;
+        preferencesReadyRef.current = false;
+        setNotifications([]);
+        setLiveUnreadCount(0);
+        setNotificationsError(null);
+        setNotificationPreferencesError(null);
+        setNotificationPreferencesLoading(true);
+
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+        pushToast({
+          variant: 'success',
+          title: `Signed in as ${backendUser.role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
+          description: res.data.message || 'Authenticated session is active.',
+        });
+        return { ok: true };
+      }
+
       const cleanName = email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       const initials = cleanName
         .split(' ')
@@ -282,12 +649,58 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         title: `Signed in as ${role === 'creator' ? 'YouTube Content Creator' : 'Normal User'}`,
         description: 'Demo session initialized. Switch roles anytime in Settings.',
       });
+      return { ok: true };
     },
     [pushToast]
   );
 
   const register = useCallback(
-    (name: string, email: string, role: UserRole) => {
+    async (
+      name: string,
+      email: string,
+      password: string,
+      role: UserRole
+    ): Promise<AuthActionResult> => {
+      if (isLiveBackendConfigured()) {
+        const res = await registerUser({
+          full_name: name.trim(),
+          email: email.trim(),
+          password,
+          role,
+        });
+        if (!res.ok || !res.data?.user) {
+          return {
+            ok: false,
+            error: res.error || 'Unable to create account. Please review your details.',
+          };
+        }
+
+        notificationSessionRef.current += 1;
+        setNotificationSessionVersion(notificationSessionRef.current);
+        preferenceSaveBusyRef.current = false;
+        preferencesReadyRef.current = false;
+        setNotifications([]);
+        setLiveUnreadCount(0);
+        setNotificationsError(null);
+        setNotificationPreferencesError(null);
+        setNotificationPreferencesLoading(true);
+
+        const backendUser = res.data.user;
+        setProfile(mapBackendUserToProfile(backendUser));
+        setUserRoleState(backendUser.role);
+        setIsAuthenticated(true);
+        setCurrentRoute(backendUser.role === 'creator' ? 'creator-dashboard' : 'dashboard');
+        pushToast({
+          variant: 'success',
+          title: 'Account created',
+          description:
+            backendUser.role === 'creator'
+              ? `Welcome to HarmLock, ${backendUser.name}. Connect your YouTube channel anytime from Channel Monitoring.`
+              : `Welcome to HarmLock, ${backendUser.name}.`,
+        });
+        return { ok: true };
+      }
+
       const initials =
         name
           .trim()
@@ -309,18 +722,64 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         title: 'Account created',
         description: `Welcome to HarmLock, ${name.trim() || email}.`,
       });
+      return { ok: true };
     },
     [pushToast]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    if (isLiveBackendConfigured()) {
+      const res = await logoutUser();
+      if (!res.ok) {
+        pushToast({
+          variant: 'error',
+          title: 'Sign out failed',
+          description: res.error || 'Please retry signing out.',
+        });
+        return;
+      }
+    }
+
+    notificationSessionRef.current += 1;
+    setNotificationSessionVersion(notificationSessionRef.current);
+    preferenceSaveBusyRef.current = false;
+    preferencesReadyRef.current = false;
+
     setIsAuthenticated(false);
+    setProfile(INITIAL_USER_PROFILE);
+    setUserRoleState('normal');
+    setCurrentRoute('dashboard');
     setAuthScreen('login');
     setMobileNavOpen(false);
+    setEvidenceModal({ open: false });
+
+    if (isLiveBackendConfigured()) {
+      setMonitoredIncidents([]);
+      setActiveIncidentId('');
+      setReports([]);
+      setNotifications([]);
+      setLiveUnreadCount(0);
+      setNotificationsLoading(false);
+      setNotificationsError(null);
+      setNotificationPreferencesLoading(false);
+      setNotificationPreferencesError(null);
+      setVideos([]);
+      setComments([]);
+      setModerationHistory([]);
+      setYoutubeChannel({ ...EMPTY_LIVE_CHANNEL });
+      setSettings((prev) => ({ ...INITIAL_SETTINGS, theme: prev.theme }));
+      setToasts([]);
+      setReportsFilter('all');
+      setCreatorSeverityPreset('All');
+      setLatestSeverityTab('Severe');
+    }
+
     pushToast({
       variant: 'info',
       title: 'Signed out safely',
-      description: 'Your saved incidents and report drafts remain stored locally.',
+      description: isLiveBackendConfigured()
+        ? 'Your session has been revoked.'
+        : 'Your saved demo data remains stored locally.',
     });
   }, [pushToast]);
 
@@ -385,23 +844,25 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
       setVideos((prev) => [newVid, ...prev]);
 
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: `Monitoring activated: ${label}`,
-          description:
-            input.monitoringMode === 'daily'
-              ? 'Daily monitoring enabled for new content only (Demo).'
-              : `Monitoring active from ${input.fromDate} (Demo).`,
-          category: 'monitoring-update',
-          severity: 'Low',
-          timestamp: 'Just now',
-          read: false,
-          roleScope: 'normal',
-          targetRoute: 'dashboard',
-        },
-        ...prev,
-      ]);
+      if (!isLiveBackendConfigured()) {
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: `Monitoring activated: ${label}`,
+            description:
+              input.monitoringMode === 'daily'
+                ? 'Daily monitoring enabled for new content only (Demo).'
+                : `Monitoring active from ${input.fromDate} (Demo).`,
+            category: 'monitoring-update',
+            severity: 'Low',
+            timestamp: 'Just now',
+            read: false,
+            roleScope: 'normal',
+            targetRoute: 'dashboard',
+          },
+          ...prev,
+        ]);
+      }
 
       pushToast({
         variant: 'success',
@@ -525,20 +986,22 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             return r;
           })
         );
-        setNotifications((prev) => [
-          {
-            id: `notif-${Date.now()}`,
-            title: `Report ${generated?.reportNumber || reportNumber} generated`,
-            description: `"${input.title}" is ready to view or export as PDF.`,
-            category: 'report-status',
-            severity: input.highestSeverity,
-            timestamp: 'Just now',
-            read: false,
-            roleScope: 'both',
-            targetRoute: 'reports',
-          },
-          ...prev,
-        ]);
+        if (!isLiveBackendConfigured()) {
+          setNotifications((prev) => [
+            {
+              id: `notif-${Date.now()}`,
+              title: `Report ${generated?.reportNumber || reportNumber} generated`,
+              description: `"${input.title}" is ready to view or export as PDF.`,
+              category: 'report-status',
+              severity: input.highestSeverity,
+              timestamp: 'Just now',
+              read: false,
+              roleScope: 'both',
+              targetRoute: 'reports',
+            },
+            ...prev,
+          ]);
+        }
         pushToast({
           variant: 'success',
           title: 'Report generated',
@@ -556,20 +1019,22 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         generatedAt: now,
       };
       setReports((prev) => [created, ...prev]);
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: `Report ${created.reportNumber} generated`,
-          description: `"${created.title}" is ready to view or export as PDF.`,
-          category: 'report-status',
-          severity: created.highestSeverity,
-          timestamp: 'Just now',
-          read: false,
-          roleScope: 'both',
-          targetRoute: 'reports',
-        },
-        ...prev,
-      ]);
+      if (!isLiveBackendConfigured()) {
+        setNotifications((prev) => [
+          {
+            id: `notif-${Date.now()}`,
+            title: `Report ${created.reportNumber} generated`,
+            description: `"${created.title}" is ready to view or export as PDF.`,
+            category: 'report-status',
+            severity: created.highestSeverity,
+            timestamp: 'Just now',
+            read: false,
+            roleScope: 'both',
+            targetRoute: 'reports',
+          },
+          ...prev,
+        ]);
+      }
       pushToast({
         variant: 'success',
         title: 'Report generated',
@@ -687,20 +1152,22 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         errorMessage: errorMessage || defaultMsg,
       }));
       if (state !== 'connected' && state !== 'disconnected') {
-        setNotifications((prev) => [
-          {
-            id: `notif-${Date.now()}`,
-            title: 'Channel authorization / sync attention required (Demo)',
-            description: defaultMsg || 'Simulated YouTube connection error encountered.',
-            category: 'channel-auth',
-            severity: 'Severe',
-            timestamp: 'Just now',
-            read: false,
-            roleScope: 'creator',
-            targetRoute: 'channel-monitoring',
-          },
-          ...prev,
-        ]);
+        if (!isLiveBackendConfigured()) {
+          setNotifications((prev) => [
+            {
+              id: `notif-${Date.now()}`,
+              title: 'Channel authorization / sync attention required (Demo)',
+              description: defaultMsg || 'Simulated YouTube connection error encountered.',
+              category: 'channel-auth',
+              severity: 'Severe',
+              timestamp: 'Just now',
+              read: false,
+              roleScope: 'creator',
+              targetRoute: 'channel-monitoring',
+            },
+            ...prev,
+          ]);
+        }
       }
     },
     []
@@ -896,18 +1363,86 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [comments, pushToast, settings, youtubeChannel]
   );
 
-  const markNotificationRead = useCallback((id: string, read = true) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read } : n)));
-  }, []);
+  const markNotificationRead = useCallback(async (id: string, read = true) => {
+    if (isLiveBackendConfigured()) {
+      if (!isAuthenticated) return;
 
-  const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    pushToast({ variant: 'info', title: 'All notifications marked as read' });
-  }, [pushToast]);
+      if (!read) {
+        pushToast({
+          variant: 'info',
+          title: 'Mark as unread is not available in live mode',
+        });
+        return;
+      }
+
+      const session = notificationSessionRef.current;
+      const res = await markNotificationAsRead(id);
+
+      if (notificationSessionRef.current !== session) return;
+
+      if (!res.ok || !res.data?.success) {
+        pushToast({
+          variant: 'error',
+          title: 'Unable to update notification',
+          description: 'Please try again.',
+        });
+        return;
+      }
+
+      refreshNotifications();
+      return;
+    }
+
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read } : n))
+    );
+  }, [isAuthenticated, pushToast, refreshNotifications]);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (isLiveBackendConfigured()) {
+      if (!isAuthenticated) return;
+
+      const session = notificationSessionRef.current;
+      const res = await markAllNotificationsAsRead();
+
+      if (notificationSessionRef.current !== session) return;
+
+      if (!res.ok || !res.data?.success) {
+        pushToast({
+          variant: 'error',
+          title: 'Unable to mark notifications as read',
+          description: 'Please try again.',
+        });
+        return;
+      }
+
+      refreshNotifications();
+    } else {
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, read: true }))
+      );
+    }
+
+    pushToast({
+      variant: 'info',
+      title: 'All notifications marked as read',
+    });
+  }, [isAuthenticated, pushToast, refreshNotifications]);
 
   const clearNotifications = useCallback(() => {
+    if (isLiveBackendConfigured()) {
+      pushToast({
+        variant: 'info',
+        title: 'Notification deletion is not available in live mode',
+      });
+      return;
+    }
+
     setNotifications([]);
-    pushToast({ variant: 'info', title: 'Notification center cleared' });
+    pushToast({
+      variant: 'info',
+      title: 'Notification center cleared',
+    });
   }, [pushToast]);
 
   const updateProfile = useCallback(
@@ -919,11 +1454,121 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const updateSettings = useCallback(
-    (patch: Partial<AppSettings>) => {
-      setSettings((prev) => ({ ...prev, ...patch }));
-      pushToast({ variant: 'success', title: 'Preferences saved' });
+    async (patch: Partial<AppSettings>) => {
+      if (!isLiveBackendConfigured()) {
+        setSettings((prev) => ({ ...prev, ...patch }));
+        pushToast({ variant: 'success', title: 'Preferences saved' });
+        return;
+      }
+
+      const {
+        severeInstantAlerts,
+        emailAlerts,
+        channelCommentAlerts,
+        reportStatusAlerts,
+        ...localPatch
+      } = patch;
+
+      const alertPatch: UpdateNotificationPreferences = {};
+
+      if (severeInstantAlerts !== undefined) {
+        alertPatch.severeInstantAlerts = severeInstantAlerts;
+      }
+      if (emailAlerts !== undefined) {
+        alertPatch.emailAlerts = emailAlerts;
+      }
+      if (channelCommentAlerts !== undefined) {
+        alertPatch.channelCommentAlerts = channelCommentAlerts;
+      }
+      if (reportStatusAlerts !== undefined) {
+        alertPatch.reportStatusAlerts = reportStatusAlerts;
+      }
+
+      if (Object.keys(alertPatch).length === 0) {
+        setSettings((prev) => ({ ...prev, ...localPatch }));
+        pushToast({
+          variant: 'info',
+          title: 'Local settings updated',
+        });
+        return;
+      }
+
+      if (
+        !isAuthenticated ||
+        notificationPreferencesLoading ||
+        preferenceSaveBusyRef.current ||
+        !preferencesReadyRef.current
+      ) {
+        pushToast({
+          variant: 'warning',
+          title: 'Alert preferences are not ready',
+          description: 'Please wait and try again.',
+        });
+        return;
+      }
+
+      if (notificationPreferencesError) {
+        pushToast({
+          variant: 'error',
+          title: 'Saved preferences could not be loaded',
+          description: 'Retry loading saved preferences before changing them.',
+        });
+        return;
+      }
+
+      const session = notificationSessionRef.current;
+      preferenceSaveBusyRef.current = true;
+      setNotificationPreferencesLoading(true);
+
+      try {
+        const res = await updateNotificationPreferences(alertPatch);
+
+        if (notificationSessionRef.current !== session) return;
+
+        if (!res.ok || !res.data) {
+          pushToast({
+            variant: 'error',
+            title: 'Unable to save alert preferences',
+            description: 'Please try again.',
+          });
+          return;
+        }
+
+        const saved = res.data;
+
+        setSettings((prev) => ({
+          ...prev,
+          ...localPatch,
+          severeInstantAlerts: saved.severeInstantAlerts,
+          emailAlerts: saved.emailAlerts,
+          channelCommentAlerts: saved.channelCommentAlerts,
+          reportStatusAlerts: saved.reportStatusAlerts,
+        }));
+
+        pushToast({
+          variant: 'success',
+          title: 'Alert preferences saved',
+        });
+      } catch {
+        if (notificationSessionRef.current === session) {
+          pushToast({
+            variant: 'error',
+            title: 'Unable to save alert preferences',
+          });
+        }
+      } finally {
+        if (notificationSessionRef.current === session) {
+          preferenceSaveBusyRef.current = false;
+          setNotificationPreferencesLoading(false);
+        }
+      }
     },
-    [pushToast]
+    [
+      isAuthenticated,
+      notificationPreferencesLoading,
+      notificationPreferencesError,
+      pushToast,
+    ]
   );
 
   const setTheme = useCallback((theme: ThemePreference) => {
@@ -934,6 +1579,7 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     <HarmLockContext.Provider
       value={{
         isAuthenticated,
+        isAuthChecking,
         userRole,
         setUserRole,
         authScreen,
@@ -983,6 +1629,13 @@ export const HarmLockProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         runAutoModerationSweep,
         retryAutoModeration,
         notifications,
+        notificationUnreadCount,
+        notificationsLoading,
+        notificationPreferencesLoading,
+        notificationPreferencesError,
+        notificationsError,
+        refreshNotifications,
+        retryNotificationPreferences,
         markNotificationRead,
         markAllNotificationsRead,
         clearNotifications,

@@ -1,0 +1,61 @@
+# HarmLock Docker build context exclusions (build from repository root)
+
+# Environment files & secrets (keep safe templates)
+.env
+.env.*
+*.local
+!.env.example
+!**/.env.example
+
+# Version control & editor metadata
+.git
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Frontend dependencies & build artifacts
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Python virtual environments & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+backend/.venv/
+backend/venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases, logs & backups
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.bak
+*.backup
+
+# ML model weights, checkpoints & private tokenizers (mount externally at runtime)
+*.pt
+*.pth
+*.bin
+*.onnx
+*.safetensors
+*.ckpt
+sentencepiece.bpe.model
+models/
+tokenizer/
+backend/models/
+backend/tokenizer/
+**/best_model.pt
+
+# Tests & local documentation not needed inside backend runtime image
+tests/
+test_*.py

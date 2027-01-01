@@ -153,11 +153,10 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
         self.assertEqual(captured["publishedAfter"], "2026-01-01T00:00:00Z")
         self.assertEqual(captured["order"], "relevance")
         self.assertEqual(res["query"]["searchOrder"], "relevance")
-        # Oxford upload is retained as "uncertain" and placed AFTER strong match.
+        # Combined search excludes unrelated Oxford upload.
         self.assertEqual(res["videos"][0]["videoId"], "vid00000002")
         self.assertEqual(res["videos"][0]["metadataMatch"]["matchLevel"], "strong")
-        self.assertEqual(res["videos"][1]["videoId"], "vid00000001")
-        self.assertEqual(res["videos"][1]["metadataMatch"]["matchLevel"], "uncertain")
+        self.assertEqual(len(res["videos"]), 1)
 
     def test_explicit_date_order_still_supported_and_invalid_rejected(self) -> None:
         captured = {}
@@ -232,7 +231,7 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
         self.assertEqual(ml_match["matchedKeywordTerms"], ["സൈബർ"])
         self.assertIn("does not prove", ml_match["disclaimer"])
 
-    def test_strong_weak_uncertain_ranking_keeps_all_videos(self) -> None:
+    def test_combined_search_keeps_only_matching_videos(self) -> None:
         videos = [
             _raw_video("vid00000001", "Oxford Daily Vlog", "General campus life"),
             _raw_video("vid00000002", "Education Summit", "Features Malala Yousafzai keynote"),
@@ -243,11 +242,10 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
             res = ys.search_videos(FAKE_KEY, person_name="Malala Yousafzai", keyword="education")
 
         ordered = [(v["videoId"], v["metadataMatch"]["matchLevel"]) for v in res["videos"]]
-        self.assertEqual(len(ordered), 4)
-        self.assertEqual(ordered[0], ("vid00000003", "strong"))
-        self.assertEqual(ordered[1][1], "weak")
-        self.assertEqual(ordered[2][1], "weak")
-        self.assertEqual(ordered[3], ("vid00000001", "uncertain"))
+        self.assertEqual(ordered, [
+            ("vid00000003", "strong"),
+            ("vid00000002", "weak"),
+        ])
         for v in res["videos"]:
             for forbidden in ("severity", "harmfulComments", "confidenceScore"):
                 self.assertNotIn(forbidden, v)
@@ -288,7 +286,7 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
     def test_pipeline_prioritizes_stronger_matches_and_preserves_comments(self) -> None:
         ml_comment = "ഇത് വളരെ മോശം f*** behavior! 😡🔥"
         raw_items = [
-            _raw_video("vid00000001", "Oxford News", "Unrelated campus item"),
+            _raw_video("vid00000001", "Education News", "Mentions Malala"),
             _raw_video("vid00000002", "Malala Education Speech", "About Malala and education"),
         ]
         fetched_order = []
@@ -316,7 +314,7 @@ class TestSearchRelevanceAndOrdering(unittest.TestCase):
         self.assertEqual(res["summary"]["videosSkippedBudget"], 1)
         self.assertEqual(res["videos"][0]["metadataMatch"]["matchLevel"], "strong")
         self.assertEqual(res["videos"][0]["comments"][0]["commentText"], ml_comment)
-        self.assertEqual(res["videos"][1]["metadataMatch"]["matchLevel"], "uncertain")
+        self.assertEqual(res["videos"][1]["metadataMatch"]["matchLevel"], "weak")
         self.assertEqual(res["videos"][1]["commentStatus"], "skipped_budget_limit")
         self.assertEqual(res["mlClassificationStatus"], "pending")
         self.assertNotIn(FAKE_KEY, str(res))

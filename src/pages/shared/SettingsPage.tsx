@@ -12,6 +12,7 @@ import {
 import { StatusBadge } from '../../components/ui/Badges';
 import { PageHeader } from '../../components/ui/Primitives';
 import { useHarmLock } from '../../context/HarmLockContext';
+import { isLiveBackendConfigured } from '../../services/apiClient';
 
 export const SettingsPage: React.FC = () => {
   const {
@@ -21,12 +22,23 @@ export const SettingsPage: React.FC = () => {
     updateProfile,
     settings,
     updateSettings,
+    notificationPreferencesLoading,
+    notificationPreferencesError,
+    retryNotificationPreferences,
     setTheme,
     youtubeChannel,
     disconnectYouTubeChannel,
     navigate,
     logout,
   } = useHarmLock();
+
+  const isLive = isLiveBackendConfigured();
+
+  const alertPreferencesDisabled =
+    isLive && (
+      notificationPreferencesLoading ||
+      Boolean(notificationPreferencesError)
+    );
 
   const [name, setName] = useState(profile.name);
   const [roleTitle, setRoleTitle] = useState(profile.roleTitle);
@@ -192,19 +204,44 @@ export const SettingsPage: React.FC = () => {
           Notification & Monitoring Preferences
         </div>
 
+        {isLive && notificationPreferencesLoading && (
+          <p role="status" className="text-xs text-[var(--hl-text-secondary)]">
+            Loading or saving alert preferences...
+          </p>
+        )}
+
+        {isLive && notificationPreferencesError && (
+          <div role="alert" className="space-y-2 text-xs">
+            <p className="text-[var(--hl-danger-fg)]">
+              {notificationPreferencesError}
+            </p>
+            <button
+              type="button"
+              onClick={retryNotificationPreferences}
+              disabled={notificationPreferencesLoading}
+              className="font-semibold text-[var(--hl-accent-fg)] hover:underline"
+            >
+              Retry loading preferences
+            </button>
+          </div>
+        )}
+
         <div className="space-y-3 text-xs">
           <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--hl-border)] bg-[var(--hl-surface-muted)] p-3.5 cursor-pointer">
             <div>
               <div className="font-semibold text-[var(--hl-text)]">Severe Detection Instant Alerts</div>
               <div className="text-[var(--hl-text-secondary)]">
-                Alert immediately when severe cyberbullying content matches a monitored person or issue.
+                {isLive
+                  ? 'Receive in-app alerts when retrieved comments are classified as Severe during searches or manual monitoring scans.'
+                  : 'Alert immediately when severe cyberbullying content matches a monitored person or issue.'}
               </div>
             </div>
             <input
               type="checkbox"
               checked={settings.severeInstantAlerts}
+              disabled={alertPreferencesDisabled}
               onChange={(e) => updateSettings({ severeInstantAlerts: e.target.checked })}
-              className="accent-blue-500 w-4 h-4"
+              className="accent-blue-500 w-4 h-4 disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </label>
 
@@ -212,14 +249,17 @@ export const SettingsPage: React.FC = () => {
             <div>
               <div className="font-semibold text-[var(--hl-text)]">Email Alert Digests</div>
               <div className="text-[var(--hl-text-secondary)]">
-                Receive daily summary alerts for newly detected public videos and report updates.
+                {isLive
+                  ? 'Email delivery is not available in the current version.'
+                  : 'Receive daily summary alerts for newly detected public videos and report updates.'}
               </div>
             </div>
             <input
               type="checkbox"
-              checked={settings.emailAlerts}
+              checked={isLive ? false : settings.emailAlerts}
+              disabled={isLive}
               onChange={(e) => updateSettings({ emailAlerts: e.target.checked })}
-              className="accent-blue-500 w-4 h-4"
+              className="accent-blue-500 w-4 h-4 disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </label>
 
@@ -229,12 +269,15 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <div className="font-semibold text-[var(--hl-text)]">Default Monitoring Frequency</div>
                 <div className="text-[var(--hl-text-secondary)]">
-                  Controls how often saved incidents check for new related uploads.
+                  {isLive
+                  ? 'Automatic monitoring is not enabled. Run saved monitoring scans manually.'
+                  : 'Controls how often saved incidents check for new related uploads.'}
                 </div>
               </div>
             </div>
             <select
-              value={settings.monitoringFrequency}
+              value={isLive ? 'manual' : settings.monitoringFrequency}
+              disabled={isLive}
               onChange={(e) =>
                 updateSettings({
                   monitoringFrequency: e.target.value as 'realtime' | 'daily' | 'manual',
@@ -242,8 +285,12 @@ export const SettingsPage: React.FC = () => {
               }
               className="hl-select sm:w-44"
             >
-              <option value="realtime">Real-Time (When Backend Live)</option>
+              {!isLive && (
+                <>
+                  <option value="realtime">Real-Time (When Backend Live)</option>
               <option value="daily">Daily – New Content</option>
+                </>
+              )}
               <option value="manual">Manual Refresh Only</option>
             </select>
           </div>

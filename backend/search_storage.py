@@ -5,10 +5,24 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from search_models import Video, Comment, SearchQuery, SearchVideo
+
+
+def _dialect_insert(db: Session, model):
+    """Return a dialect-specific INSERT supporting ON CONFLICT DO UPDATE."""
+    dialect_name = db.get_bind().dialect.name
+    if dialect_name == "postgresql":
+        return pg_insert(model)
+    if dialect_name == "sqlite":
+        return sqlite_insert(model)
+    raise RuntimeError(
+        f"Unsupported database dialect for atomic upsert: {dialect_name}"
+    )
 
 
 CACHE_DURATION_MINUTES = 30
@@ -17,8 +31,16 @@ CACHE_DURATION_MINUTES = 30
 def generate_cache_key(search_parameters: dict) -> str:
     """Generate a consistent cache key for search parameters."""
 
+    cache_parameters = dict(search_parameters)
+
+    if (
+        cache_parameters.get("person_name")
+        and cache_parameters.get("keyword")
+    ):
+        cache_parameters["_combined_search_version"] = 2
+
     normalized_parameters = json.dumps(
-        search_parameters,
+        cache_parameters,
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),
@@ -117,44 +139,75 @@ def parse_youtube_datetime(value: str | None) -> datetime | None:
 
 
 def save_video(db: Session, video_data: dict) -> Video:
-    """Insert or update a YouTube video."""
+    """Atomically insert or update a YouTube video without losing valid fields."""
 
     video_id = video_data["videoId"]
-
-    video = db.get(Video, video_id)
-
-    if video is None:
-        video = Video(video_id=video_id)
-        db.add(video)
-
-    video.title = video_data["title"]
-    video.description = video_data.get("description")
-    video.channel_id = video_data.get("channelId")
-    video.channel_name = video_data.get("channelName")
-    video.youtube_url = video_data["youtubeUrl"]
-    video.thumbnail_url = video_data.get("thumbnailUrl")
-    video.published_at = parse_youtube_datetime(
+    now = datetime.now(timezone.utc)
+    published_at = parse_youtube_datetime(
         video_data.get("publishedAt")
     )
-    video.total_comments = video_data.get("totalVideoComments")
 
+    stmt = _dialect_insert(db, Video).values(
+        video_id=video_id,
+        title=video_data["title"],
+        description=video_data.get("description"),
+        channel_id=video_data.get("channelId"),
+        channel_name=video_data.get("channelName"),
+        youtube_url=video_data["youtubeUrl"],
+        thumbnail_url=video_data.get("thumbnailUrl"),
+        published_at=published_at,
+        total_comments=video_data.get("totalVideoComments"),
+        created_at=now,
+        updated_at=now,
+    )
+
+    excluded = stmt.excluded
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Video.video_id],
+        set_={
+            "title": excluded.title,
+            "description": func.coalesce(
+                excluded.description, Video.description
+            ),
+            "channel_id": func.coalesce(
+                excluded.channel_id, Video.channel_id
+            ),
+            "channel_name": func.coalesce(
+                excluded.channel_name, Video.channel_name
+            ),
+            "youtube_url": excluded.youtube_url,
+            "thumbnail_url": func.coalesce(
+                excluded.thumbnail_url, Video.thumbnail_url
+            ),
+            "published_at": func.coalesce(
+                excluded.published_at, Video.published_at
+            ),
+            "total_comments": func.coalesce(
+                excluded.total_comments, Video.total_comments
+            ),
+            "updated_at": now,
+        },
+    )
+
+    db.execute(stmt)
     db.flush()
 
-    return video
+    return db.get(Video, video_id, populate_existing=True)
 
 
 def save_comment(
     db: Session,
     comment_data: dict,
 ) -> Comment:
-    """Insert or update a YouTube comment or reply."""
+    """Atomically insert or update a YouTube comment or reply safely."""
 
     comment_id = comment_data["commentId"]
     video_id = comment_data["videoId"]
     parent_id = comment_data.get("parentCommentId")
+    is_reply = parent_id is not None
 
     if parent_id:
-        parent = db.get(Comment, parent_id)
+        parent = db.get(Comment, parent_id, populate_existing=True)
 
         if (
             parent is None
@@ -164,34 +217,76 @@ def save_comment(
         ):
             raise ValueError("Invalid parent comment.")
 
-    comment = db.get(Comment, comment_id)
-
-    if comment is None:
-        comment = Comment(comment_id=comment_id)
-        db.add(comment)
-    elif comment.video_id != video_id:
+    existing = db.get(Comment, comment_id, populate_existing=True)
+    if existing is not None and existing.video_id != video_id:
         raise ValueError("Comment belongs to another video.")
 
-    comment.video_id = video_id
-    comment.parent_comment_id = parent_id
-    comment.is_reply = parent_id is not None
-    comment.author_name = comment_data.get("authorName")
-    comment.author_channel_id = comment_data.get("authorChannelId")
-    comment.comment_text = comment_data["commentText"]
-    comment.youtube_comment_url = comment_data.get(
-        "youtubeCommentUrl"
-    )
-    comment.published_at = parse_youtube_datetime(
+    now = datetime.now(timezone.utc)
+    published_at = parse_youtube_datetime(
         comment_data.get("publishedAt")
     )
-    comment.updated_at = parse_youtube_datetime(
+    updated_at = parse_youtube_datetime(
         comment_data.get("updatedAt")
     )
-    comment.like_count = comment_data.get("likeCount")
-    comment.reply_count = comment_data.get("replyCount")
-    comment.fetched_at = datetime.now(timezone.utc)
 
+    stmt = _dialect_insert(db, Comment).values(
+        comment_id=comment_id,
+        video_id=video_id,
+        parent_comment_id=parent_id,
+        is_reply=is_reply,
+        author_name=comment_data.get("authorName"),
+        author_channel_id=comment_data.get("authorChannelId"),
+        comment_text=comment_data["commentText"],
+        youtube_comment_url=comment_data.get(
+            "youtubeCommentUrl"
+        ),
+        published_at=published_at,
+        updated_at=updated_at,
+        like_count=comment_data.get("likeCount"),
+        reply_count=comment_data.get("replyCount"),
+        fetched_at=now,
+    )
+
+    excluded = stmt.excluded
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Comment.comment_id],
+        set_={
+            "author_name": func.coalesce(
+                excluded.author_name, Comment.author_name
+            ),
+            "author_channel_id": func.coalesce(
+                excluded.author_channel_id,
+                Comment.author_channel_id,
+            ),
+            "comment_text": excluded.comment_text,
+            "youtube_comment_url": func.coalesce(
+                excluded.youtube_comment_url,
+                Comment.youtube_comment_url,
+            ),
+            "published_at": func.coalesce(
+                excluded.published_at, Comment.published_at
+            ),
+            "updated_at": func.coalesce(
+                excluded.updated_at, Comment.updated_at
+            ),
+            "like_count": func.coalesce(
+                excluded.like_count, Comment.like_count
+            ),
+            "reply_count": func.coalesce(
+                excluded.reply_count, Comment.reply_count
+            ),
+            "fetched_at": now,
+        },
+        # Never re-associate an existing comment to another video on conflict.
+        where=(Comment.video_id == excluded.video_id),
+    )
+
+    db.execute(stmt)
     db.flush()
+
+    comment = db.get(Comment, comment_id, populate_existing=True)
+    if comment is None or comment.video_id != video_id:
+        raise ValueError("Comment belongs to another video.")
 
     return comment
 
@@ -203,26 +298,40 @@ def link_search_video(
     result_position: int,
     relevance_label: str | None = None,
 ) -> SearchVideo:
-    """Link a saved video to a specific search."""
+    """Atomically link a saved video to a specific search."""
 
-    link = db.get(
-        SearchVideo,
-        (search_query_id, video_id),
+    now = datetime.now(timezone.utc)
+    stmt = _dialect_insert(db, SearchVideo).values(
+        search_query_id=search_query_id,
+        video_id=video_id,
+        result_position=result_position,
+        relevance_label=relevance_label,
+        added_at=now,
     )
 
-    if link is None:
-        link = SearchVideo(
-            search_query_id=search_query_id,
-            video_id=video_id,
-        )
-        db.add(link)
+    excluded = stmt.excluded
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[
+            SearchVideo.search_query_id,
+            SearchVideo.video_id,
+        ],
+        set_={
+            "result_position": excluded.result_position,
+            "relevance_label": func.coalesce(
+                excluded.relevance_label,
+                SearchVideo.relevance_label,
+            ),
+        },
+    )
 
-    link.result_position = result_position
-    link.relevance_label = relevance_label
-
+    db.execute(stmt)
     db.flush()
 
-    return link
+    return db.get(
+        SearchVideo,
+        (search_query_id, video_id),
+        populate_existing=True,
+    )
 
 
 def finalize_search_record(
@@ -422,8 +531,12 @@ def update_cached_classification(
     search_id: int,
     search_parameters: dict,
     result: dict,
+    *,
+    expected_status: str | None = None,
+    expected_fingerprint: str | None = None,
+    check_expected: bool = False,
 ) -> bool:
-    """Update cached ML results without extending cache expiry."""
+    """Update cached ML results with compare-and-set without extending expiry."""
 
     if not is_cacheable_result(result):
         return False
@@ -449,8 +562,24 @@ def update_cached_classification(
     if not isinstance(search.result_snapshot, dict):
         return False
 
-    if search.result_snapshot.get("mlClassificationStatus") == "completed":
+    existing_status = search.result_snapshot.get("mlClassificationStatus")
+    existing_fingerprint = search.result_snapshot.get("mlModelFingerprint")
+    new_fingerprint = result.get("mlModelFingerprint")
+
+    # Compare-and-set: prevent an older concurrent request from overwriting a newer snapshot.
+    if check_expected and (
+        existing_status != expected_status
+        or existing_fingerprint != expected_fingerprint
+    ):
         return False
+
+    if existing_status == "completed":
+        # Allow replacing a completed snapshot only when the ML model changed.
+        if (
+            not new_fingerprint
+            or existing_fingerprint == new_fingerprint
+        ):
+            return False
 
     search.result_snapshot = json.loads(
         json.dumps(result, ensure_ascii=False, allow_nan=False)
